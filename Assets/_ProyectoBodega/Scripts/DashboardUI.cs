@@ -128,6 +128,7 @@ public class DashboardUI : MonoBehaviour
     public Button btnCamAuto;
     public Button btnCamGeneral;
     public Button btnCamEVE;
+    public Button btnCamEVEInferior;
     public Button btnCamAMR01;
     public Button btnCamAMR02;
     public Button btnCamAMR03;
@@ -2242,6 +2243,7 @@ public class DashboardUI : MonoBehaviour
             if (btnCamAuto == null) btnCamAuto = panelSelectorCamaras.transform.Find("Btn_Cam_Auto")?.GetComponent<Button>();
             if (btnCamGeneral == null) btnCamGeneral = panelSelectorCamaras.transform.Find("Btn_Cam_General")?.GetComponent<Button>();
             if (btnCamEVE == null) btnCamEVE = panelSelectorCamaras.transform.Find("Btn_Cam_EVE")?.GetComponent<Button>();
+            if (btnCamEVEInferior == null) btnCamEVEInferior = panelSelectorCamaras.transform.Find("Btn_Cam_EVE_Inferior")?.GetComponent<Button>();
             if (btnCamAMR01 == null) btnCamAMR01 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR01")?.GetComponent<Button>();
             if (btnCamAMR02 == null) btnCamAMR02 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR02")?.GetComponent<Button>();
             if (btnCamAMR03 == null) btnCamAMR03 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR03")?.GetComponent<Button>();
@@ -2250,6 +2252,7 @@ public class DashboardUI : MonoBehaviour
             VincularBotonSelectorCamara(btnCamAuto, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AutoDirectorWMS));
             VincularBotonSelectorCamara(btnCamGeneral, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.GeneralPlanta));
             VincularBotonSelectorCamara(btnCamEVE, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.EveOrquestador));
+            VincularBotonSelectorCamara(btnCamEVEInferior, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.EveInferior));
             VincularBotonSelectorCamara(btnCamAMR01, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR01));
             VincularBotonSelectorCamara(btnCamAMR02, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR02));
             VincularBotonSelectorCamara(btnCamAMR03, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR03));
@@ -2294,6 +2297,7 @@ public class DashboardUI : MonoBehaviour
                 case DirectorCinematico.ModoVistaCamara.AutoDirectorWMS: dir.SeleccionarModoAuto(); break;
                 case DirectorCinematico.ModoVistaCamara.GeneralPlanta: dir.SeleccionarVistaGeneral(); break;
                 case DirectorCinematico.ModoVistaCamara.EveOrquestador: dir.SeleccionarVistaEVE(); break;
+                case DirectorCinematico.ModoVistaCamara.EveInferior: dir.SeleccionarVistaEVEInferior(); break;
                 case DirectorCinematico.ModoVistaCamara.AMR01: dir.SeleccionarVistaAMR(1); break;
                 case DirectorCinematico.ModoVistaCamara.AMR02: dir.SeleccionarVistaAMR(2); break;
                 case DirectorCinematico.ModoVistaCamara.AMR03: dir.SeleccionarVistaAMR(3); break;

@@ -734,7 +734,7 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
         bool permitirSinNavMeshEnEscenaVacia,
         bool verificarNavMesh)
     {
-        // 1. Estanterías / coordenadas del manifiesto base y estación AS/RS
+        // 1. Estanterías / coordenadas del manifiesto base y batería de 4 estanterías AS/RS
         if (coordenadasManifiesto.Count == 0)
         {
             coordenadasManifiesto.AddRange(new[] { "P1-C1-F1", "P1-C2-F1", "P2-C4-F1" });
@@ -749,27 +749,11 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
                 resultado.FallosInfraestructura++;
                 resultado.Errores.Add(
                     $"[BLINDAJE BODEGA] No se encontró activa la estantería/coordenada '{coord}' definida en manifiesto.json. " +
-                    "Pista: Restaura o activa ese slot dentro de Fabrica_Bodega/Asset/ASRS_Estante_Heroe.");
+                    "Pista: Restaura o activa ese slot dentro de las estanterías AS/RS en Fabrica_Bodega/Asset.");
             }
         }
 
-        GameObject puntoAcopleASRS = GameObject.Find("Punto_Acople_AMR");
-        if (puntoAcopleASRS == null || !puntoAcopleASRS.activeInHierarchy)
-        {
-            resultado.FallosInfraestructura++;
-            resultado.Errores.Add(
-                "[BLINDAJE BODEGA] Falta o está desactivado 'Punto_Acople_AMR' en el AS/RS. " +
-                "Pista: Verifica Fabrica_Bodega/Asset/ASRS_Estante_Heroe/Ascensor_VLM/Punto_Acople_AMR.");
-        }
-
-        GameObject plataformaAscensor = GameObject.Find("Plataforma_Ascensor");
-        if (plataformaAscensor == null || !plataformaAscensor.activeInHierarchy)
-        {
-            resultado.FallosInfraestructura++;
-            resultado.Errores.Add(
-                "[BLINDAJE BODEGA] Falta o está desactivada 'Plataforma_Ascensor' en el AS/RS. " +
-                "Pista: Verifica Fabrica_Bodega/Asset/ASRS_Estante_Heroe/Ascensor_VLM/Plataforma_Ascensor.");
-        }
+        AuditarGeometriaEstanteYAcopleASRS(resultado);
 
         // 2. Muelles TMS
         ModuloDespachoTMS tms = FindFirstObjectByType<ModuloDespachoTMS>(FindObjectsInactive.Include);
@@ -809,6 +793,93 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
         }
     }
 
+    public static readonly string[] NombresEstantesOperativosASRS =
+    {
+        "ASRS_Estante_01",
+        "ASRS_Estante_Heroe",
+        "ASRS_Estante_03",
+        "ASRS_Estante_04",
+        "ASRS_Estante_05",
+        "ASRS_Estante_06",
+        "ASRS_Estante_07",
+        "ASRS_Estante_08"
+    };
+
+    private static void AuditarGeometriaEstanteYAcopleASRS(ResultadoAuditoriaSCADA resultado)
+    {
+        GameObject fabrica = GameObject.Find("Fabrica_Bodega");
+        Transform assetParent = fabrica != null ? fabrica.transform.Find("Asset") : null;
+
+        for (int i = 0; i < NombresEstantesOperativosASRS.Length; i++)
+        {
+            string nombreEstante = NombresEstantesOperativosASRS[i];
+            float yawEsperado = i < 4 ? 0f : 180f;
+            Transform estanteTr = assetParent != null ? assetParent.Find(nombreEstante) : null;
+            if (estanteTr == null)
+            {
+                GameObject fallback = GameObject.Find(nombreEstante);
+                if (fallback != null) estanteTr = fallback.transform;
+            }
+
+            if (estanteTr == null || !estanteTr.gameObject.activeInHierarchy)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] Falta o está desactivada la estantería operativa '{nombreEstante}'. " +
+                    $"Pista: Verifica Fabrica_Bodega/Asset/{nombreEstante}.");
+                continue;
+            }
+
+            if (Mathf.Abs(Mathf.DeltaAngle(estanteTr.eulerAngles.y, yawEsperado)) > 5f)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] La estantería '{nombreEstante}' tiene rotación Y={estanteTr.eulerAngles.y:F1}° (se esperaba {yawEsperado:F0}°).");
+            }
+
+            BoxCollider bcRaiz = estanteTr.GetComponent<BoxCollider>();
+            if (bcRaiz == null || !bcRaiz.enabled)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] Falta o está deshabilitado el BoxCollider perimetral en '{nombreEstante}'.");
+            }
+
+            Transform puntoAcople = estanteTr.Find("Ascensor_VLM/Punto_Acople_AMR");
+            if (puntoAcople == null || !puntoAcople.gameObject.activeInHierarchy)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] Falta o está desactivado 'Punto_Acople_AMR' en '{nombreEstante}'. " +
+                    $"Pista: Verifica Fabrica_Bodega/Asset/{nombreEstante}/Ascensor_VLM/Punto_Acople_AMR.");
+            }
+            else if (Mathf.Abs(Mathf.DeltaAngle(puntoAcople.eulerAngles.y, yawEsperado)) > 5f)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] 'Punto_Acople_AMR' en '{nombreEstante}' tiene rotación Y={puntoAcople.eulerAngles.y:F1}° (se esperaba {yawEsperado:F0}°).");
+            }
+
+            Transform plataformaAscensor = estanteTr.Find("Ascensor_VLM/Plataforma_Ascensor");
+            if (plataformaAscensor == null || !plataformaAscensor.gameObject.activeInHierarchy)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] Falta o está desactivada 'Plataforma_Ascensor' en '{nombreEstante}'. " +
+                    $"Pista: Verifica Fabrica_Bodega/Asset/{nombreEstante}/Ascensor_VLM/Plataforma_Ascensor.");
+            }
+
+            Transform rodillos = estanteTr.Find("Ascensor_VLM/Estacion_Entrega_Rodillos");
+            if (rodillos == null || !rodillos.gameObject.activeInHierarchy)
+            {
+                resultado.FallosInfraestructura++;
+                resultado.Errores.Add(
+                    $"[BLINDAJE BODEGA] Falta o está desactivada 'Estacion_Entrega_Rodillos' en '{nombreEstante}'. " +
+                    $"Pista: Verifica Fabrica_Bodega/Asset/{nombreEstante}/Ascensor_VLM/Estacion_Entrega_Rodillos.");
+            }
+        }
+    }
+
     private static void ValidarNavMeshBodega(ResultadoAuditoriaSCADA resultado, bool permitirSinNavMeshEnEscenaVacia)
     {
         ModuloDespachoTMS tms = FindFirstObjectByType<ModuloDespachoTMS>(FindObjectsInactive.Include);
@@ -818,15 +889,40 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
         }
 
         GameObject pad01 = GameObject.Find("Pad_Inductivo_01");
-        GameObject puntoAcopleASRS = GameObject.Find("Punto_Acople_AMR");
         Vector3 origenPad = pad01 != null ? pad01.transform.position : new Vector3(28.00f, 0.25886f, -54.80f);
-        Vector3 puntoASRS = puntoAcopleASRS != null ? puntoAcopleASRS.transform.position : new Vector3(-21.20f, 0.25886f, -30.57f);
         Vector3 puntoMuelle01 = (tms != null && tms.muelleCamion01 != null)
             ? new Vector3(tms.muelleCamion01.position.x, 0.25886f, RobotAMR.ZPieRampaCamion)
             : new Vector3(22.68f, 0.25886f, RobotAMR.ZPieRampaCamion);
 
-        ValidarTramoNavMesh("Pad_Inductivo_01 -> Punto_Acople_AMR", origenPad, puntoASRS, resultado);
-        ValidarTramoNavMesh("Punto_Acople_AMR -> Pie de Rampa Muelle_Camion_01", puntoASRS, puntoMuelle01, resultado);
+        GameObject fabrica = GameObject.Find("Fabrica_Bodega");
+        Transform assetParent = fabrica != null ? fabrica.transform.Find("Asset") : null;
+        int puntosValidados = 0;
+
+        for (int i = 0; i < NombresEstantesOperativosASRS.Length; i++)
+        {
+            string nombreEstante = NombresEstantesOperativosASRS[i];
+            Transform estanteTr = assetParent != null ? assetParent.Find(nombreEstante) : null;
+            Transform ptAcople = estanteTr != null ? estanteTr.Find("Ascensor_VLM/Punto_Acople_AMR") : null;
+            if (ptAcople == null || !ptAcople.gameObject.activeInHierarchy) continue;
+
+            ValidarTramoNavMesh($"Pad_Inductivo_01 -> {nombreEstante}/Punto_Acople_AMR", origenPad, ptAcople.position, resultado);
+            ValidarTramoNavMesh($"{nombreEstante}/Punto_Acople_AMR -> Pie de Rampa Muelle_Camion_01", ptAcople.position, puntoMuelle01, resultado);
+            puntosValidados++;
+        }
+
+        if (puntosValidados == 0)
+        {
+            GameObject puntoAcopleASRS = GameObject.Find("Punto_Acople_AMR");
+            Vector3 puntoASRS = puntoAcopleASRS != null ? puntoAcopleASRS.transform.position : new Vector3(-21.20f, 0.25886f, -30.65f);
+            ValidarTramoNavMesh("Pad_Inductivo_01 -> Punto_Acople_AMR", origenPad, puntoASRS, resultado);
+            ValidarTramoNavMesh("Punto_Acople_AMR -> Pie de Rampa Muelle_Camion_01", puntoASRS, puntoMuelle01, resultado);
+        }
+
+        if (tms != null && tms.muelleCamion01 != null)
+        {
+            Vector3 destinoCama01 = tms.ObtenerCoordenadaSlotLIFO(1, 1);
+            ValidarTramoNavMesh("Pie de Rampa -> Cama Trailer01 (Slot #1)", puntoMuelle01, destinoCama01, resultado);
+        }
     }
 
     private static void ValidarTramoNavMesh(

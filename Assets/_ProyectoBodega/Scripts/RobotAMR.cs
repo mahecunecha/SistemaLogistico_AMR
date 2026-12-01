@@ -29,9 +29,9 @@ public class RobotAMR : MonoBehaviour
 
     [Header("Telemetría Batería")]
     public float bateriaActual = 80.0f;
-    public float coeficienteVacio = 0.00175f;
-    public float coeficienteCarga = 0.00142f;
-    public float consumoIdle = 0.0010f;
+    public float coeficienteVacio = 0.00050f;
+    public float coeficienteCarga = 0.000145f;
+    public float consumoIdle = 0.00024f;
 
     [Header("Gestión de Pausa Preventiva, Escalones Críticos y Relevo")]
     public EstadoRobot estadoPreInterrupcionBateria = EstadoRobot.Inactivo;
@@ -83,6 +83,10 @@ public class RobotAMR : MonoBehaviour
     public const float PotenciaMediaOperativaKw = 0.75f; // 0.75 kWh/h (750 W)
     public const float PotenciaTraccionNominalKw = 2.6f; // 2.6 kW
     public const float PotenciaElevacionNominalKw = 3.0f; // 3.0 kW
+    public const float MasaChasisKMFKg = 450.0f;
+    public const float EficienciaTraccionAscenso = 0.68f;
+    public const float DesnivelRampaCamionM = 1.61264f;
+    public const float DuracionElevacionCicloReferenciaSeg = 6.10f;
 
     private float velocidadBase = VelocidadMaximaNominalKMF;
     private float aceleracionBase = 20.0f;
@@ -116,8 +120,11 @@ public class RobotAMR : MonoBehaviour
     [Header("Control de Tráfico Industrial (Mutex ISO 3691-4 & VDA 5050)")]
     private static readonly List<RobotAMR> flotaActiva = new List<RobotAMR>(3);
     private static readonly Dictionary<Transform, RobotAMR> zonasReservadasMutex = new Dictionary<Transform, RobotAMR>();
+    private static readonly List<Transform> puntosAcopleASRSRegistrados = new List<Transform>(8);
     private const float DistanciaCompuertaMutex = 3.5f;
+    private const float DistanciaCompuertaMutexEstante = 4.6f;
     private const float RadioOcupacionFisicaMutex = 2.5f;
+    private const float RadioOcupacionFisicaAcopleASRS = 2.6f;
     private const float RadioBurbujaEntradaVDA = 2.50f;
     private const float RadioBurbujaSalidaVDA = 2.80f;
     private bool enEsperaMutex = false;
@@ -133,10 +140,15 @@ public class RobotAMR : MonoBehaviour
     public const float XPorticoEntradaSur = 32.60f;
     public const float ZUmbralPortico = -48.0f;
     public const float ZColectorSalaCarga = -51.80f;
-    public const float ZPieRampaCamion = -2.0f;
+    public const float ZPieRampaCamion = -15.50f;
     public const float ZFronteraRampaCamion = -3.50f;
+    public const float ZUmbralMutexMuelle = -16.00f;
+    public const float ZUmbralEntradaCamion = -2.20f;
     public const float DesfaseCarrilRack = 1.75f;
     public const float XCentroASRS = -21.20f;
+    public const float ZAcopleBateriaNorte = -30.65f;
+    public const float ZAcopleBateriaFrontalSur = -35.10f;
+    public const float ZDivisoriaAvenidaCentral = -33.00f;
     public const float DesfaseCarrilASRSCentro = 3.84f;
     public const float DesfaseFrontalAcopleVLM = 0.90f;
     public const float UmbralPasoWaypoint = 0.65f;
@@ -151,8 +163,10 @@ public class RobotAMR : MonoBehaviour
     private Pedido pedidoActual; // Conoce la estructura, pero no toda la base de datos
     private bool modoDegradacionActivo = false;
     private int indiceFilaManifiesto = 0;
-    private float coeficienteCargaNominal = 0.00142f;
+    private float coeficienteCargaNominal = 0.000145f;
     private PalletEnPasillo palletObjetivoRecoleccionPasillo = null;
+    private float ultimaCotaYRegistrada = 0f;
+    private bool tieneCotaYRegistrada = false;
 
     public bool ModoDegradacionActivo => modoDegradacionActivo;
     public bool EnPotenciaReducidaBateria => modoDegradacionActivo || bateriaActual < UmbralSeguridadLiFePO4;
@@ -160,7 +174,7 @@ public class RobotAMR : MonoBehaviour
     public bool EstaEnRampaActiva { get; private set; } = false;
     public bool SubiendoRampa { get; private set; } = false;
     public float AnguloPendienteGrados { get; private set; } = 0f;
-    public const float PendienteNominalRampaGrados = 23.275f;
+    public const float PendienteNominalRampaGrados = 8.85f;
     public const float FactorVelocidadDescensoRampa = 0.65f;
     public Pedido PedidoActual => pedidoActual;
     public PalletEnPasillo PalletObjetivoRecoleccionPasillo => palletObjetivoRecoleccionPasillo;
@@ -188,9 +202,13 @@ public class RobotAMR : MonoBehaviour
     private GameObject palletRetenidoEnBahia;
     private bool enEsperaMuelleAbierto = false;
 
+    public Transform DestinoActual => destinoActual;
+    public bool EnEsperaMutex => enEsperaMutex;
+
     public bool EstaEnZonaCamionORampa()
     {
-        return transform.position.z > ZFronteraRampaCamion;
+        return transform.position.z > ZFronteraRampaCamion ||
+               (transform.position.x > 16.0f && transform.position.z > ZPieRampaCamion);
     }
 
     public void LimpiarCargaRetenidaEnBahia()
@@ -218,6 +236,7 @@ public class RobotAMR : MonoBehaviour
     void Awake()
     {
         coeficienteCargaNominal = coeficienteCarga;
+        tieneCotaYRegistrada = false;
         agente = GetComponent<NavMeshAgent>();
         if (managerEVE == null) managerEVE = FindFirstObjectByType<RobotManagerEVE>();
 
@@ -232,6 +251,7 @@ public class RobotAMR : MonoBehaviour
         }
 
         CachearNodosVisualesChasis();
+        AsegurarRegistroPuntosAcopleASRS();
         ActualizarJerarquiaNavegacion();
     }
 
@@ -252,6 +272,7 @@ public class RobotAMR : MonoBehaviour
 
     void OnEnable()
     {
+        tieneCotaYRegistrada = false;
         if (!flotaActiva.Contains(this))
         {
             flotaActiva.Add(this);
@@ -284,9 +305,52 @@ public class RobotAMR : MonoBehaviour
         LimpiarEstaticosTrafico();
     }
 
+    public static void RegistrarPuntosAcopleASRS(IEnumerable<Transform> puntos)
+    {
+        puntosAcopleASRSRegistrados.Clear();
+        if (puntos == null) return;
+
+        foreach (Transform p in puntos)
+        {
+            if (p != null && !puntosAcopleASRSRegistrados.Contains(p))
+            {
+                puntosAcopleASRSRegistrados.Add(p);
+            }
+        }
+    }
+
+    public static void AsegurarRegistroPuntosAcopleASRS()
+    {
+        for (int i = puntosAcopleASRSRegistrados.Count - 1; i >= 0; i--)
+        {
+            if (puntosAcopleASRSRegistrados[i] == null)
+            {
+                puntosAcopleASRSRegistrados.RemoveAt(i);
+            }
+        }
+
+        if (puntosAcopleASRSRegistrados.Count > 0) return;
+
+        GameObject fabrica = GameObject.Find("Fabrica_Bodega");
+        Transform assetParent = fabrica != null ? fabrica.transform.Find("Asset") : null;
+        if (assetParent == null) return;
+
+        for (int i = 0; i < assetParent.childCount; i++)
+        {
+            Transform hijo = assetParent.GetChild(i);
+            if (hijo == null || !hijo.name.StartsWith("ASRS_Estante", System.StringComparison.OrdinalIgnoreCase)) continue;
+            Transform pt = hijo.Find("Ascensor_VLM/Punto_Acople_AMR");
+            if (pt != null && !puntosAcopleASRSRegistrados.Contains(pt))
+            {
+                puntosAcopleASRSRegistrados.Add(pt);
+            }
+        }
+    }
+
     public static void LimpiarEstaticosTrafico()
     {
         zonasReservadasMutex.Clear();
+        puntosAcopleASRSRegistrados.Clear();
         for (int i = flotaActiva.Count - 1; i >= 0; i--)
         {
             if (flotaActiva[i] == null)
@@ -327,6 +391,8 @@ public class RobotAMR : MonoBehaviour
         AnguloPendienteGrados = 0f;
         pitchVisualSuave = 0f;
         deltaYVisualSuave = 0f;
+        ultimaCotaYRegistrada = posicionPadBase.y;
+        tieneCotaYRegistrada = false;
 
         colaWaypoints.Clear();
         palletObjetivoRecoleccionPasillo = null;
@@ -339,7 +405,7 @@ public class RobotAMR : MonoBehaviour
         bateriaActual = 80.0f;
         velocidadBase = VelocidadMaximaNominalKMF;
         coeficientePeso = CoeficientePesoNominal;
-        coeficienteCarga = coeficienteCargaNominal > 0f ? coeficienteCargaNominal : 0.00142f;
+        coeficienteCarga = coeficienteCargaNominal > 0f ? coeficienteCargaNominal : 0.000145f;
         tipoFallaActual = TipoFallaAMR.Ninguna;
         estadoPreInterrupcionBateria = EstadoRobot.Inactivo;
         estadoPrevioBloqueo = EstadoRobot.Inactivo;
@@ -454,18 +520,252 @@ public class RobotAMR : MonoBehaviour
     public bool EstaEvacuandoZonaMuelle()
     {
         return (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Recargando) &&
-               transform.position.z > -12.0f && transform.position.x > 18.0f;
+               transform.position.z > -22.5f && transform.position.x > 16.0f;
+    }
+
+    public static Transform ObtenerRaizEstanteASRS(Transform referencia)
+    {
+        Transform cursor = referencia;
+        while (cursor != null)
+        {
+            if (cursor.name.StartsWith("ASRS_Estante", System.StringComparison.OrdinalIgnoreCase) ||
+                cursor.name == "Estacion_PD_Rodillos_01" ||
+                cursor.Find("Ascensor_VLM/Punto_Acople_AMR") != null)
+            {
+                return cursor;
+            }
+            cursor = cursor.parent;
+        }
+        return null;
+    }
+
+    public static bool TienePrefijoSlotEstanteOperativo(string nombre)
+    {
+        if (string.IsNullOrEmpty(nombre)) return false;
+        return nombre.StartsWith("E1-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E2-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E3-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E4-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E5-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E6-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E7-", System.StringComparison.OrdinalIgnoreCase) ||
+               nombre.StartsWith("E8-", System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool EsEstanteFrontalSurASRS(Transform rackReferencia, Vector3 posicionFallback = default)
+    {
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        if (raiz != null)
+        {
+            return Mathf.Abs(Mathf.DeltaAngle(raiz.eulerAngles.y, 180f)) < 45f ||
+                   raiz.position.z < ZDivisoriaAvenidaCentral;
+        }
+
+        if (rackReferencia != null)
+        {
+            if (rackReferencia.name == "Punto_Acople_AMR")
+            {
+                return Mathf.Abs(Mathf.DeltaAngle(rackReferencia.eulerAngles.y, 180f)) < 45f ||
+                       rackReferencia.position.z < ZDivisoriaAvenidaCentral;
+            }
+
+            string n = rackReferencia.name;
+            if (!string.IsNullOrEmpty(n))
+            {
+                if (n.StartsWith("E5-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E6-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E7-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E8-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.IndexOf("Estante_05", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_06", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_07", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_08", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+
+                if (n.StartsWith("E1-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E2-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E3-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E4-", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.IndexOf("Estante_01", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_02", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_Heroe", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_03", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Estante_04", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
+
+            return rackReferencia.position.z < ZDivisoriaAvenidaCentral;
+        }
+
+        return posicionFallback.z < ZDivisoriaAvenidaCentral;
+    }
+
+    public static Quaternion ResolverRotacionAcopleASRS(Transform rackReferencia)
+    {
+        Transform acople = ResolverTransformPuntoAcopleASRS(rackReferencia);
+        if (acople != null)
+        {
+            bool esSur = Mathf.Abs(Mathf.DeltaAngle(acople.eulerAngles.y, 180f)) < 45f ||
+                         acople.position.z < ZDivisoriaAvenidaCentral;
+            return Quaternion.Euler(0f, esSur ? 180f : 0f, 0f);
+        }
+
+        bool esSurFallback = EsEstanteFrontalSurASRS(
+            rackReferencia,
+            rackReferencia != null ? rackReferencia.position : Vector3.zero);
+        return Quaternion.Euler(0f, esSurFallback ? 180f : 0f, 0f);
+    }
+
+    public static bool EsPuntoAcopleASRS(Transform t)
+    {
+        if (t == null) return false;
+        if (t.name == "Punto_Acople_AMR") return true;
+        for (int i = 0; i < puntosAcopleASRSRegistrados.Count; i++)
+        {
+            if (puntosAcopleASRSRegistrados[i] == t) return true;
+        }
+        return false;
+    }
+
+    public static Transform ResolverTransformPuntoAcopleASRS(Transform rackReferencia)
+    {
+        if (rackReferencia == null) return null;
+        if (rackReferencia.name == "Punto_Acople_AMR") return rackReferencia;
+
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        if (raiz != null)
+        {
+            Transform acopleHijo = raiz.Find("Ascensor_VLM/Punto_Acople_AMR");
+            if (acopleHijo != null) return acopleHijo;
+        }
+
+        if (puntosAcopleASRSRegistrados.Count == 0)
+        {
+            AsegurarRegistroPuntosAcopleASRS();
+        }
+
+        // Búsqueda por proximidad X sobre puntos de acople registrados si el slot está desacoplado de la jerarquía
+        if (puntosAcopleASRSRegistrados.Count > 0)
+        {
+            bool esSur = EsEstanteFrontalSurASRS(rackReferencia, rackReferencia.position);
+            Transform mejor = null;
+            float mejorDx = 3.2f;
+            for (int i = 0; i < puntosAcopleASRSRegistrados.Count; i++)
+            {
+                Transform pt = puntosAcopleASRSRegistrados[i];
+                if (pt == null) continue;
+                bool ptEsSur = pt.position.z < ZDivisoriaAvenidaCentral;
+                if (ptEsSur != esSur) continue;
+                float dx = Mathf.Abs(rackReferencia.position.x - pt.position.x);
+                if (dx < mejorDx)
+                {
+                    mejorDx = dx;
+                    mejor = pt;
+                }
+            }
+            if (mejor != null) return mejor;
+
+            float mejorDistPlana = 3.2f;
+            Vector2 refXZ = new Vector2(rackReferencia.position.x, rackReferencia.position.z);
+            for (int i = 0; i < puntosAcopleASRSRegistrados.Count; i++)
+            {
+                Transform pt = puntosAcopleASRSRegistrados[i];
+                if (pt == null) continue;
+                float distPlana = Vector2.Distance(refXZ, new Vector2(pt.position.x, pt.position.z));
+                if (distPlana < mejorDistPlana)
+                {
+                    mejorDistPlana = distPlana;
+                    mejor = pt;
+                }
+            }
+            if (mejor != null) return mejor;
+        }
+
+        return null;
+    }
+
+    public static Transform ResolverAscensorVLMASRS(Transform rackReferencia)
+    {
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        return raiz != null ? raiz.Find("Ascensor_VLM") : null;
+    }
+
+    public static Transform ResolverPlataformaAscensorASRS(Transform rackReferencia)
+    {
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        return raiz != null ? raiz.Find("Ascensor_VLM/Plataforma_Ascensor") : null;
+    }
+
+    public static Transform ResolverRodillosEntregaASRS(Transform rackReferencia)
+    {
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        return raiz != null ? raiz.Find("Ascensor_VLM/Estacion_Entrega_Rodillos") : null;
+    }
+
+    public static Transform ResolverClaveMutexExtraccion(Transform destinoSlot)
+    {
+        if (destinoSlot == null) return null;
+        Transform puntoAcople = ResolverTransformPuntoAcopleASRS(destinoSlot);
+        return puntoAcople != null ? puntoAcople : destinoSlot;
+    }
+
+    public static RobotAMR ObtenerPropietarioMutex(Transform zona)
+    {
+        if (zona == null) return null;
+        return zonasReservadasMutex.TryGetValue(zona, out RobotAMR prop) ? prop : null;
+    }
+
+    public static bool EstaEnBolsilloAcopleASRS(Vector3 posicion, Transform puntoAcople)
+    {
+        if (puntoAcople == null) return false;
+        Vector3 pt = puntoAcople.position;
+        bool esSur = pt.z < ZDivisoriaAvenidaCentral || Mathf.Abs(Mathf.DeltaAngle(puntoAcople.eulerAngles.y, 180f)) < 45f;
+        float zMin = esSur ? (pt.z - 3.2f) : (pt.z - 2.0f);
+        float zMax = esSur ? (pt.z + 2.0f) : (pt.z + 3.2f);
+        return Mathf.Abs(posicion.x - pt.x) < 2.2f &&
+               posicion.z > zMin &&
+               posicion.z < zMax;
     }
 
     public bool EstaEvacuandoEstacionASRS()
     {
-        return estadoActual == EstadoRobot.Transportando &&
-               Mathf.Abs(transform.position.x - XCentroASRS) < 2.2f &&
-               transform.position.z > -32.5f &&
-               transform.position.z < -27.5f;
+        if (estadoActual != EstadoRobot.Transportando) return false;
+
+        Transform acopleDestino = ResolverTransformPuntoAcopleASRS(destinoActual);
+        if (acopleDestino != null && EstaEnBolsilloAcopleASRS(transform.position, acopleDestino))
+        {
+            return true;
+        }
+
+        if (puntosAcopleASRSRegistrados.Count == 0)
+        {
+            AsegurarRegistroPuntosAcopleASRS();
+        }
+
+        for (int i = 0; i < puntosAcopleASRSRegistrados.Count; i++)
+        {
+            Transform pt = puntosAcopleASRSRegistrados[i];
+            if (pt != null && EstaEnBolsilloAcopleASRS(transform.position, pt))
+            {
+                return true;
+            }
+        }
+
+        if (puntosAcopleASRSRegistrados.Count == 0 && acopleDestino == null)
+        {
+            return Mathf.Abs(transform.position.x - XCentroASRS) < 2.2f &&
+                   transform.position.z > -32.65f &&
+                   transform.position.z < -27.5f;
+        }
+
+        return false;
     }
 
-    private bool IntentarReservarZonaMutex(Transform zona)
+    public bool IntentarReservarZonaMutex(Transform zona)
     {
         if (zona == null) return true;
 
@@ -485,25 +785,44 @@ public class RobotAMR : MonoBehaviour
             }
         }
 
-        Vector3 puntoRef = (agente != null && agente.enabled && agente.hasPath) ? agente.pathEndPosition : zona.position;
-        Vector2 posRefXZ = new Vector2(puntoRef.x, puntoRef.z);
         bool reservandoMuelleEntrega = estadoActual == EstadoRobot.Transportando && zona == zonaTransferencia;
+        bool reservandoEstacionASRS = estadoActual == EstadoRobot.En_Transito && EsPuntoAcopleASRS(zona);
+        Vector3 puntoRef = (reservandoMuelleEntrega || reservandoEstacionASRS)
+            ? zona.position
+            : ((agente != null && agente.enabled && agente.hasPath) ? agente.pathEndPosition : zona.position);
+        Vector2 posRefXZ = new Vector2(puntoRef.x, puntoRef.z);
 
         for (int i = 0; i < flotaActiva.Count; i++)
         {
             RobotAMR otroRobot = flotaActiva[i];
             if (otroRobot == null || otroRobot == this || !otroRobot.gameObject.activeInHierarchy) continue;
-            if (otroRobot.estadoActual == EstadoRobot.Inactivo || otroRobot.estadoActual == EstadoRobot.Apagado || otroRobot.estadoActual == EstadoRobot.FueraDeServicio_Danado) continue;
 
-            // Si estamos entrando a un muelle, esperar antes de la rampa mientras otro AMR ocupe la cama o rampa de ese muelle
+            // Exclusión mutua estricta (1 AMR en rampa/acople/cama): bloquea incluso si el ocupante quedó Inactivo o Apagado en la bahía
             if (reservandoMuelleEntrega &&
-                otroRobot.transform.position.z > -5.5f &&
-                Mathf.Abs(otroRobot.transform.position.x - zona.position.x) < 3.2f)
+                otroRobot.transform.position.z > ZUmbralMutexMuelle &&
+                Mathf.Abs(otroRobot.transform.position.x - zona.position.x) < 3.4f)
             {
                 return false;
             }
 
             Vector2 posOtroXZ = new Vector2(otroRobot.transform.position.x, otroRobot.transform.position.z);
+
+            // Exclusión mutua estricta (1 AMR a la vez por Punto_Acople_AMR de cada estantería)
+            if (reservandoEstacionASRS)
+            {
+                if (Vector2.Distance(posOtroXZ, posRefXZ) < RadioOcupacionFisicaAcopleASRS)
+                {
+                    return false;
+                }
+                if ((otroRobot.estadoActual == EstadoRobot.Extrayendo || otroRobot.EstaEvacuandoEstacionASRS()) &&
+                    ResolverClaveMutexExtraccion(otroRobot.destinoActual) == zona)
+                {
+                    return false;
+                }
+            }
+
+            if (otroRobot.estadoActual == EstadoRobot.Inactivo || otroRobot.estadoActual == EstadoRobot.Apagado || otroRobot.estadoActual == EstadoRobot.FueraDeServicio_Danado) continue;
+
             if (Vector2.Distance(posOtroXZ, posRefXZ) < RadioOcupacionFisicaMutex)
             {
                 return false;
@@ -514,7 +833,7 @@ public class RobotAMR : MonoBehaviour
         return true;
     }
 
-    private void LiberarZonaMutex(Transform zona, RobotAMR propietario)
+    public void LiberarZonaMutex(Transform zona, RobotAMR propietario)
     {
         if (zona == null) return;
         if (zonasReservadasMutex.TryGetValue(zona, out RobotAMR actual) && actual == propietario)
@@ -554,21 +873,28 @@ public class RobotAMR : MonoBehaviour
         if (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando || estadoActual == EstadoRobot.Recargando)
         {
             Transform objetivo = (estadoActual == EstadoRobot.En_Transito)
-                ? destinoActual
+                ? ResolverClaveMutexExtraccion(destinoActual)
                 : (estadoActual == EstadoRobot.Transportando ? zonaTransferencia : null);
 
-            // Liberar cualquier cerrojo previo (o de muelle al descender bajo Z < -5.5f) si ya no es el objetivo activo
+            Vector2 posActualXZ = new Vector2(transform.position.x, transform.position.z);
+
+            // Liberar cualquier cerrojo previo únicamente cuando el AMR haya evacuado físicamente la zona
             if (zonasReservadasMutex.Count > 0)
             {
                 List<Transform> obsoletas = null;
-                Vector2 posActualXZ = new Vector2(transform.position.x, transform.position.z);
                 foreach (var kvp in zonasReservadasMutex)
                 {
                     if (kvp.Value == this && kvp.Key != null && kvp.Key != objetivo)
                     {
-                        bool esMuelleDesocupado = kvp.Key.position.z > -4.0f && transform.position.z < -5.5f;
+                        bool esZonaMuelle = kvp.Key.position.z > -4.0f;
+                        bool esZonaAcopleASRS = EsPuntoAcopleASRS(kvp.Key);
                         Vector2 posZonaXZ = new Vector2(kvp.Key.position.x, kvp.Key.position.z);
-                        if (esMuelleDesocupado || Vector2.Distance(posActualXZ, posZonaXZ) > RadioOcupacionFisicaMutex)
+                        bool fueraDeZona = esZonaMuelle
+                            ? (transform.position.z < ZUmbralMutexMuelle)
+                            : (esZonaAcopleASRS
+                                ? (Vector2.Distance(posActualXZ, posZonaXZ) > RadioOcupacionFisicaAcopleASRS)
+                                : (Vector2.Distance(posActualXZ, posZonaXZ) > RadioOcupacionFisicaMutex));
+                        if (fueraDeZona)
                         {
                             if (obsoletas == null) obsoletas = new List<Transform>();
                             obsoletas.Add(kvp.Key);
@@ -583,18 +909,27 @@ public class RobotAMR : MonoBehaviour
 
             if (objetivo != null && agente != null && !agente.pathPending)
             {
+                bool esAcopleEstante = estadoActual == EstadoRobot.En_Transito && EsPuntoAcopleASRS(objetivo);
+                Vector2 posObjetivoXZ = new Vector2(objetivo.position.x, objetivo.position.z);
+                float distPlanaAlObjetivo = Vector2.Distance(posActualXZ, posObjetivoXZ);
+
                 bool enDistanciaFinal = colaWaypoints.Count == 0 &&
                                         agente.remainingDistance <= DistanciaCompuertaMutex &&
                                         DistanciaPlanaADestinoAgente() <= DistanciaCompuertaMutex + 0.25f;
 
+                // Compuerta temprana pre-estante: detiene antes de girar al eje X del rack para dejar libre la salida del AMR que evacúa
+                bool enAproximacionPreEstante = esAcopleEstante &&
+                                                colaWaypoints.Count <= 1 &&
+                                                distPlanaAlObjetivo <= DistanciaCompuertaMutexEstante;
+
                 bool enAproximacionPreRampa = estadoActual == EstadoRobot.Transportando &&
                                               objetivo == zonaTransferencia &&
                                               colaWaypoints.Count <= 1 &&
-                                              transform.position.z > -11.0f &&
-                                              transform.position.z < -5.5f &&
-                                              Mathf.Abs(transform.position.x - objetivo.position.x) < 2.5f;
+                                              transform.position.z > -21.50f &&
+                                              transform.position.z < ZUmbralMutexMuelle &&
+                                              Mathf.Abs(transform.position.x - objetivo.position.x) < 2.6f;
 
-                if (enDistanciaFinal || enAproximacionPreRampa)
+                if (enDistanciaFinal || enAproximacionPreEstante || enAproximacionPreRampa)
                 {
                     if (!IntentarReservarZonaMutex(objetivo))
                     {
@@ -640,61 +975,81 @@ public class RobotAMR : MonoBehaviour
     {
         if (rackReferencia != null)
         {
-            if (rackReferencia.name == "P1-C1-F1" ||
-                rackReferencia.name == "P1-C2-F1" ||
-                rackReferencia.name == "P2-C4-F1" ||
-                rackReferencia.name == "Punto_Acople_AMR" ||
-                rackReferencia.name == "Estacion_Entrega_Rodillos" ||
-                rackReferencia.name == "Estacion_PD_Rodillos_01" ||
-                rackReferencia.name == "Base_Metalica_01")
+            if (ObtenerRaizEstanteASRS(rackReferencia) != null)
             {
                 return true;
             }
 
-            Transform cursor = rackReferencia;
-            while (cursor != null)
+            string nombre = rackReferencia.name;
+            if (nombre == "P1-C1-F1" ||
+                nombre == "P1-C2-F1" ||
+                nombre == "P2-C4-F1" ||
+                nombre == "Punto_Acople_AMR" ||
+                nombre == "Estacion_Entrega_Rodillos" ||
+                nombre == "Estacion_PD_Rodillos_01" ||
+                nombre == "Base_Metalica_01" ||
+                TienePrefijoSlotEstanteOperativo(nombre))
             {
-                if (cursor.name == "ASRS_Estante_Heroe" || cursor.name == "Estacion_PD_Rodillos_01")
+                return true;
+            }
+        }
+
+        bool enFranjaNorte = posicion.z <= -4.0f && posicion.z >= -31.8f;
+        bool enFranjaFrontalSur = posicion.z <= -34.4f && posicion.z >= -61.8f;
+        if (enFranjaNorte || enFranjaFrontalSur)
+        {
+            if (puntosAcopleASRSRegistrados.Count == 0)
+            {
+                AsegurarRegistroPuntosAcopleASRS();
+            }
+
+            for (int i = 0; i < puntosAcopleASRSRegistrados.Count; i++)
+            {
+                Transform pt = puntosAcopleASRSRegistrados[i];
+                if (pt == null) continue;
+                bool ptEsSur = pt.position.z < ZDivisoriaAvenidaCentral;
+                if (ptEsSur != enFranjaFrontalSur) continue;
+                if (Mathf.Abs(posicion.x - pt.position.x) < 3.0f)
                 {
                     return true;
                 }
-                cursor = cursor.parent;
+            }
+
+            if (puntosAcopleASRSRegistrados.Count == 0 && enFranjaNorte && Mathf.Abs(posicion.x - XCentroASRS) < 3.0f)
+            {
+                return true;
             }
         }
 
-        return Mathf.Abs(posicion.x - XCentroASRS) < 3.0f &&
-               posicion.z <= -4.0f &&
-               posicion.z >= -31.8f;
+        return false;
     }
 
-    private static Vector3 ResolverPuntoAcopleFrontalASRS(Transform rackReferencia)
+    public static Vector3 ResolverPuntoAcopleFrontalASRS(Transform rackReferencia)
     {
+        Transform acople = ResolverTransformPuntoAcopleASRS(rackReferencia);
+        if (acople != null)
+        {
+            return new Vector3(acople.position.x, 0.0f, acople.position.z);
+        }
+
+        float zAcople = EsEstanteFrontalSurASRS(
+            rackReferencia,
+            rackReferencia != null ? rackReferencia.position : Vector3.zero)
+            ? ZAcopleBateriaFrontalSur
+            : ZAcopleBateriaNorte;
+
+        Transform raiz = ObtenerRaizEstanteASRS(rackReferencia);
+        if (raiz != null)
+        {
+            return new Vector3(raiz.position.x, 0.0f, zAcople);
+        }
+
         if (rackReferencia != null)
         {
-            Transform cursor = rackReferencia;
-            while (cursor != null)
-            {
-                if (cursor.name == "ASRS_Estante_Heroe")
-                {
-                    Transform acopleHijo = cursor.Find("Ascensor_VLM/Punto_Acople_AMR");
-                    if (acopleHijo != null)
-                    {
-                        return new Vector3(acopleHijo.position.x, 0.0f, acopleHijo.position.z);
-                    }
-                    break;
-                }
-                cursor = cursor.parent;
-            }
+            return new Vector3(rackReferencia.position.x, 0.0f, zAcople);
         }
 
-        GameObject goAcople = GameObject.Find("Punto_Acople_AMR");
-        if (goAcople != null)
-        {
-            Vector3 pos = goAcople.transform.position;
-            return new Vector3(pos.x, 0.0f, pos.z);
-        }
-
-        return new Vector3(XCentroASRS, 0.0f, -30.57f);
+        return new Vector3(XCentroASRS, 0.0f, ZAcopleBateriaNorte);
     }
 
     private static Vector3 MuestrearNavMeshOCandidato(Vector3 candidato, float radioMax)
@@ -709,8 +1064,8 @@ public class RobotAMR : MonoBehaviour
 
     public float ResolverEjeCarrilX(Vector3 posicion, out Vector3 puntoCarrilNavMesh, Transform rackReferencia = null)
     {
-        // En rampa o interior del Flatbed del camión (Z > -1.0m), conservar el eje X de la columna asignada
-        if (posicion.z > -1.0f)
+        // En rampa progresiva o interior del Flatbed del camión, conservar el eje X de la columna asignada
+        if (posicion.z > ZUmbralEntradaCamion || (posicion.x > 16.0f && posicion.z > ZPieRampaCamion))
         {
             if (NavMesh.SamplePosition(posicion, out NavMeshHit hitCamion, 2.5f, NavMesh.AllAreas))
             {
@@ -742,21 +1097,22 @@ public class RobotAMR : MonoBehaviour
             Collider colliderRack = rackReferencia.GetComponent<Collider>();
             if (colliderRack != null)
             {
+                float xCentroRack = colliderRack.bounds.center.x;
                 bool esASRS = rackReferencia.name.ToUpperInvariant().Contains("ASRS") ||
-                              Mathf.Abs(colliderRack.bounds.center.x - XCentroASRS) < 1.5f;
+                              ObtenerRaizEstanteASRS(rackReferencia) != null;
 
                 float xRack;
                 if (esASRS)
                 {
-                    bool robotAlOeste = transform.position.x <= XCentroASRS;
+                    bool robotAlOeste = transform.position.x <= xCentroRack;
                     xRack = robotAlOeste
-                        ? (XCentroASRS - DesfaseCarrilASRSCentro)
-                        : (XCentroASRS + DesfaseCarrilASRSCentro);
+                        ? (xCentroRack - DesfaseCarrilASRSCentro)
+                        : (xCentroRack + DesfaseCarrilASRSCentro);
                 }
                 else
                 {
                     // Determina si la cara frontal apunta al Oeste (ej. P1-C1) o Este (ej. P1-C2)
-                    if (colliderRack.bounds.center.x < -9.0f || colliderRack.bounds.center.x > 0.0f)
+                    if (xCentroRack < -9.0f || xCentroRack > 0.0f)
                     {
                         xRack = colliderRack.bounds.min.x - DesfaseCarrilRack; // Pasillo Oeste
                     }
@@ -830,13 +1186,15 @@ public class RobotAMR : MonoBehaviour
         float xOrigen = ResolverEjeCarrilX(origen, out Vector3 origenNav, rackOrigen);
         float xDestino = ResolverEjeCarrilX(destino, out Vector3 destinoNav, rackDestino);
 
-        bool origenEnSalaCarga = origen.z < ZUmbralPortico;
-        bool destinoEnSalaCarga = destino.z < ZUmbralPortico;
-        bool origenEnCamion = origen.z > -1.0f;
-        bool destinoEnCamion = destino.z > -1.0f;
-        bool origenEnZonaMuelle = !origenEnSalaCarga && !destinoEnCamion && origen.z > -4.5f && origen.x > 18.0f;
+        bool origenEsASRS = EsEstacionTransferenciaFrontalASRS(rackOrigen, origen);
+        bool destinoEsASRS = EsEstacionTransferenciaFrontalASRS(rackDestino, destino);
+        bool origenEnSalaCarga = !origenEsASRS && origenNav.z < ZUmbralPortico && origenNav.x > 16.0f;
+        bool destinoEnSalaCarga = !destinoEsASRS && destinoNav.z < ZUmbralPortico && destinoNav.x > 16.0f;
+        bool origenEnCamion = origen.z > ZUmbralEntradaCamion;
+        bool destinoEnCamion = destino.z > ZUmbralEntradaCamion;
+        bool origenEnZonaMuelle = !origenEnSalaCarga && !destinoEnCamion && origen.z > -17.5f && origen.x > 16.0f;
         float xRefMuelle = zonaTransferencia != null ? zonaTransferencia.position.x : xOrigen;
-        float xCarrilEvacuacion = origenEnZonaMuelle ? (Mathf.Min(xOrigen, xRefMuelle) - 2.20f) : xOrigen;
+        float xCarrilEvacuacion = origenEnZonaMuelle ? (Mathf.Min(xOrigen, xRefMuelle) - 2.60f) : xOrigen;
 
         // Caso 1: Ambos puntos dentro de la Sala de Carga
         if (origenEnSalaCarga && destinoEnSalaCarga)
@@ -860,10 +1218,10 @@ public class RobotAMR : MonoBehaviour
                 {
                     AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xOrigen, 0.0f, ZPieRampaCamion)));
                 }
-                if (destino.z < -7.0f)
+                if (destino.z < -19.0f)
                 {
-                    AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xOrigen, 0.0f, -4.80f)));
-                    AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xCarrilEvacuacion, 0.0f, -6.50f)));
+                    AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xOrigen, 0.0f, -17.20f)));
+                    AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xCarrilEvacuacion, 0.0f, -19.20f)));
                 }
             }
             else if (!origenEnCamion && destinoEnCamion)
@@ -892,8 +1250,8 @@ public class RobotAMR : MonoBehaviour
             }
             if (origenEnZonaMuelle)
             {
-                AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xOrigen, 0.0f, -4.80f)));
-                AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xCarrilEvacuacion, 0.0f, -6.50f)));
+                AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xOrigen, 0.0f, -17.20f)));
+                AgregarNodoRuta(nodos, AjustarPuntoNavMesh(new Vector3(xCarrilEvacuacion, 0.0f, -19.20f)));
             }
         }
         else if (origenEnCamion)
@@ -1108,10 +1466,71 @@ public class RobotAMR : MonoBehaviour
         float factorRuidoTermico = 1.15f)
     {
         if (distanciaMetros <= 0f) return 0f;
-        float pct = !cargado
-            ? (distanciaMetros * coefVacio)
-            : (distanciaMetros * coefCarga * (pesoKg / 100f) * factorRuidoTermico);
+        if (!cargado)
+        {
+            return (distanciaMetros * coefVacio) * WhPorPorcentajeSoC;
+        }
+
+        float pesoEfectivo = pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg;
+        float factorCargaRelativa = pesoEfectivo / Pedido.PesoReferenciaBaseKg;
+        float tasaPorMetro = coefVacio + (coefCarga * (pesoEfectivo / 100.0f) * factorCargaRelativa);
+        float pct = distanciaMetros * tasaPorMetro * factorRuidoTermico;
         return pct * WhPorPorcentajeSoC;
+    }
+
+    public static float CalcularConsumoAscensoGravitacionalWh(float deltaAlturaMetros, float pesoCargaKg = 0f)
+    {
+        if (deltaAlturaMetros <= 0f) return 0f;
+        float masaTotalKg = MasaChasisKMFKg + Mathf.Max(0f, pesoCargaKg);
+        float energiaJoules = (masaTotalKg * 9.81f * deltaAlturaMetros) / EficienciaTraccionAscenso;
+        return energiaJoules / 3600.0f;
+    }
+
+    public static float CalcularConsumoAscensoGravitacionalPct(float deltaAlturaMetros, float pesoCargaKg = 0f)
+    {
+        return ConvertirWhAPorcentajeSoC(CalcularConsumoAscensoGravitacionalWh(deltaAlturaMetros, pesoCargaKg));
+    }
+
+    public static float EstimarAutonomiaVentanaUtilHoras(
+        float pesoKg,
+        float distanciaTramoM,
+        float coefVacio,
+        float coefCarga,
+        float consumoIdlePctSeg)
+    {
+        float peso = Mathf.Clamp(
+            pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg,
+            Pedido.PesoMinimoIndustrialKg,
+            Pedido.PesoMaximoIndustrialKg);
+        float vVacio = VelocidadMaximaNominalKMF;
+        float vCarga = Mathf.Max(0.35f, VelocidadMaximaNominalKMF - (peso * CoeficientePesoNominal));
+        float largoRampa = Mathf.Min(13.65f, Mathf.Max(0f, distanciaTramoM));
+        float tramoPlano = Mathf.Max(0f, distanciaTramoM - largoRampa);
+
+        float fVelSubida = CalcularFactorVelocidadRampa(true, true, true, peso);
+        float fConsSubida = CalcularFactorEsfuerzoConsumoRampa(true, true, true, peso);
+        float fVelBajada = CalcularFactorVelocidadRampa(true, false, false, 0f);
+        float fConsBajada = CalcularFactorEsfuerzoConsumoRampa(true, false, false, 0f);
+
+        float tIda = (tramoPlano / vVacio) + (largoRampa / (vVacio * fVelBajada));
+        float tVuelta = (tramoPlano / vCarga) + (largoRampa / (vCarga * fVelSubida));
+        const float tEspera = 10.0f;
+        float tCiclo = tIda + tVuelta + DuracionElevacionCicloReferenciaSeg + tEspera;
+
+        const float ruidoPromedio = 1.065f;
+        float eIda = CalcularConsumoTramo(tramoPlano, 0f, coefVacio, coefCarga, false, 1.0f)
+                   + CalcularConsumoTramo(largoRampa, 0f, coefVacio, coefCarga, false, 1.0f) * fConsBajada;
+        float eVuelta = CalcularConsumoTramo(tramoPlano, peso, coefVacio, coefCarga, true, ruidoPromedio)
+                      + CalcularConsumoTramo(largoRampa, peso, coefVacio, coefCarga, true, ruidoPromedio) * fConsSubida;
+        float eElev = CalcularConsumoElevacionPct(DuracionElevacionCicloReferenciaSeg, peso);
+        float eGrav = CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, peso);
+        float eIdle = (tIda + tVuelta + DuracionElevacionCicloReferenciaSeg) * consumoIdlePctSeg
+                    + tEspera * (consumoIdlePctSeg * 0.5f);
+
+        float eTotalCiclo = eIda + eVuelta + eElev + eGrav + eIdle;
+        if (eTotalCiclo <= 0f) return 0f;
+        float tasaPctHora = eTotalCiclo * (3600.0f / tCiclo);
+        return VentanaRecargaNominalPct / tasaPctHora;
     }
 
     public static float CalcularConsumoElevacionWh(float duracionSegundos, float pesoKg = Pedido.PesoReferenciaBaseKg)
@@ -1152,10 +1571,13 @@ public class RobotAMR : MonoBehaviour
         float coefCarga,
         out float bateriaRestanteEstimada)
     {
-        // Proyección del consumo: ida vacío + vuelta cargado con ruido térmico máximo (1.15f)
+        // Proyección del consumo: ida vacío + vuelta cargado + elevación y ascenso gravitacional en muelle
         float gastoIda = CalcularConsumoTramo(distanciaIda, pesoKg, coefVacio, coefCarga, false, 1.0f);
         float gastoVuelta = CalcularConsumoTramo(distanciaVuelta, pesoKg, coefVacio, coefCarga, true, 1.15f);
-        float gastoProyectadoTotal = gastoIda + gastoVuelta;
+        float gastoOperativoCiclo = distanciaVuelta > 0f
+            ? (CalcularConsumoElevacionPct(DuracionElevacionCicloReferenciaSeg, pesoKg) + CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, pesoKg))
+            : 0f;
+        float gastoProyectadoTotal = gastoIda + gastoVuelta + gastoOperativoCiclo;
 
         bateriaRestanteEstimada = bateriaActual - gastoProyectadoTotal;
         return bateriaRestanteEstimada >= UmbralSeguridadLiFePO4;
@@ -1179,6 +1601,10 @@ public class RobotAMR : MonoBehaviour
         }
 
         float gastoMuelle = CalcularConsumoTramo(distanciaRestanteMuelle, pesoKg, coefVacio, coefCarga, true, 1.15f);
+        if (distanciaRestanteMuelle > 0f)
+        {
+            gastoMuelle += CalcularConsumoElevacionPct(1.95f, pesoKg) + CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, pesoKg);
+        }
         bateriaRestanteTrasEntrega = bateriaActual - gastoMuelle;
         float pisoMinimo = UmbralApagadoInminente3 + ReservaSeguridadEscalon6;
         if (bateriaRestanteTrasEntrega <= pisoMinimo)
@@ -1762,6 +2188,8 @@ public class RobotAMR : MonoBehaviour
 
         transform.position = posPad;
         transform.rotation = Quaternion.identity;
+        ultimaCotaYRegistrada = posPad.y;
+        tieneCotaYRegistrada = false;
 
         acopladoEnPadInductivo = true;
         solicitudReincorporacionPendiente = false;
@@ -1803,6 +2231,8 @@ public class RobotAMR : MonoBehaviour
 
         transform.position = posSlotTecnico;
         transform.rotation = Quaternion.identity;
+        ultimaCotaYRegistrada = posSlotTecnico.y;
+        tieneCotaYRegistrada = false;
 
         BoxCollider col = GetComponent<BoxCollider>();
         if (col != null) col.enabled = false;
@@ -2172,8 +2602,25 @@ public class RobotAMR : MonoBehaviour
             agente.velocity = Vector3.zero;
         }
 
-        // Fase 0 (0.25s): Micro-alineación ortogonal exacta al Punto_Acople_AMR (-21.20f, -30.57f, 0° Norte)
-        Vector3 posAcopleObjetivo = new Vector3(-21.20f, transform.position.y, -30.57f);
+        Transform claveAcopleMutex = ResolverClaveMutexExtraccion(destinoActual);
+        if (claveAcopleMutex != null)
+        {
+            zonasReservadasMutex[claveAcopleMutex] = this;
+        }
+
+        // Fase 0 (0.25s): Micro-alineación ortogonal exacta al Punto_Acople_AMR de la estantería asignada
+        Transform puntoAcopleTr = ResolverTransformPuntoAcopleASRS(destinoActual);
+        Transform ascensorTr = ResolverAscensorVLMASRS(destinoActual);
+        Transform platAscensor = ResolverPlataformaAscensorASRS(destinoActual);
+        Transform rodillosEntregaTr = ResolverRodillosEntregaASRS(destinoActual);
+        Transform raizEstante = ObtenerRaizEstanteASRS(destinoActual);
+
+        Vector3 posAcopleBase = puntoAcopleTr != null
+            ? puntoAcopleTr.position
+            : ResolverPuntoAcopleFrontalASRS(destinoActual);
+        Vector3 posAcopleObjetivo = new Vector3(posAcopleBase.x, transform.position.y, posAcopleBase.z);
+        Quaternion rotAcopleObjetivo = ResolverRotacionAcopleASRS(destinoActual);
+
         Vector3 posInicialAMR = transform.position;
         Quaternion rotInicialAMR = transform.rotation;
         const float durAlineacionASRS = 0.25f;
@@ -2183,23 +2630,24 @@ public class RobotAMR : MonoBehaviour
             tAlineacion += Time.deltaTime;
             float s = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(tAlineacion / durAlineacionASRS));
             transform.position = Vector3.Lerp(posInicialAMR, posAcopleObjetivo, s);
-            transform.rotation = Quaternion.Slerp(rotInicialAMR, Quaternion.identity, s);
+            transform.rotation = Quaternion.Slerp(rotInicialAMR, rotAcopleObjetivo, s);
             yield return null;
         }
         transform.position = posAcopleObjetivo;
-        transform.rotation = Quaternion.identity;
+        transform.rotation = rotAcopleObjetivo;
 
-        // Ocultar temporalmente el Pallet_Stock del slot en el estante jefe y posicionar el pallet dinámico en ese slot
+        // Ocultar el visual de stock del slot extraído (Pallet_Stock / PalletCervezas) y notificar EnTransito al inventario WMS
         stockOcultadoActual = null;
         if (destinoActual != null)
         {
-            Transform stockHijo = destinoActual.Find("Pallet_Stock");
-            if (stockHijo != null && stockHijo.gameObject.activeSelf)
+            GameObject stockVisual = RobotManagerEVE.ResolverVisualPalletSlot(destinoActual);
+            if (stockVisual != null && stockVisual.activeSelf)
             {
-                stockOcultadoActual = stockHijo.gameObject;
+                stockOcultadoActual = stockVisual;
                 stockOcultadoActual.SetActive(false);
             }
         }
+        managerEVE?.NotificarSlotExtraidoEnTransito(pedidoActual, destinoActual);
 
         palletActualGO = ConstruirPalletVisual(pedidoActual);
         Transform padreMontaje = puntoMontajeCarga != null ? puntoMontajeCarga : transform;
@@ -2210,13 +2658,18 @@ public class RobotAMR : MonoBehaviour
             palletActualGO.transform.SetParent(null, true);
             Vector3 posSlot = destinoActual.position;
             palletActualGO.transform.position = posSlot;
-            palletActualGO.transform.rotation = Quaternion.identity;
+            palletActualGO.transform.rotation = rotAcopleObjetivo;
 
-            GameObject goPlat = GameObject.Find("Plataforma_Ascensor");
-            Transform platAscensor = goPlat != null ? goPlat.transform : null;
-
-            const float xCintaCentral = -21.20f;
-            const float zAscensor = -28.00f;
+            bool esEstanteSur = EsEstanteFrontalSurASRS(destinoActual, posAcopleBase);
+            float signoProfundidadRack = esEstanteSur ? -1.0f : 1.0f;
+            float xCintaCentral = ascensorTr != null
+                ? ascensorTr.position.x
+                : (raizEstante != null ? raizEstante.position.x : posAcopleBase.x);
+            float zAscensor = ascensorTr != null
+                ? ascensorTr.position.z
+                : (rodillosEntregaTr != null
+                    ? rodillosEntregaTr.position.z + (1.30f * signoProfundidadRack)
+                    : posAcopleBase.z + (2.65f * signoProfundidadRack));
             const float yAcoplePalletAMR = 0.52186f;
             const float yBasePlataforma = 0.45186f;
             float yPlataformaNivel = Mathf.Max(yBasePlataforma, posSlot.y - 0.07f);
@@ -2309,8 +2762,12 @@ public class RobotAMR : MonoBehaviour
             agente.isStopped = false;
         }
 
-        // Liberar reserva del rack extraído al iniciar retorno hacia muelle
-        LiberarZonaMutex(destinoActual, this);
+        // Conservar el Mutex del Punto_Acople_AMR hasta que el AMR evacúe físicamente la estación (> RadioOcupacionFisicaAcopleASRS);
+        // solo liberar inmediatamente si el destino no corresponde a un Punto_Acople_AMR de estantería ASRS.
+        if (claveAcopleMutex != null && !EsPuntoAcopleASRS(claveAcopleMutex))
+        {
+            LiberarZonaMutex(claveAcopleMutex, this);
+        }
 
         // Consultar muelle de destino únicamente si aún no hay reserva activa para esta misión
         if (zonaTransferencia == null || slotLIFOAsignado <= 0)
@@ -2679,7 +3136,10 @@ public class RobotAMR : MonoBehaviour
             yield break;
         }
 
-        LiberarMutexDeRobot(this);
+        if (transform.position.z < ZUmbralMutexMuelle)
+        {
+            LiberarMutexDeRobot(this);
+        }
         estadoActual = EstadoRobot.Inactivo;
         ActualizarJerarquiaNavegacion();
         OnEstadoCambiado?.Invoke(estadoActual);
@@ -2693,31 +3153,32 @@ public class RobotAMR : MonoBehaviour
         }
     }
 
-    private bool EsObjetivoDeAcoplamiento(Transform hitTransform)
+    public bool EsObjetivoDeAcoplamiento(Transform hitTransform)
     {
         if (hitTransform == null) return false;
 
-        // Si viaja hacia una estantería en En_Transito
+        // Si viaja hacia una estantería en En_Transito: solo silenciar la estantería/acople asignado a esta misión
         if (estadoActual == EstadoRobot.En_Transito && destinoActual != null)
         {
-            if (hitTransform == destinoActual || 
-                hitTransform.IsChildOf(destinoActual) || 
+            if (hitTransform == destinoActual ||
+                hitTransform.IsChildOf(destinoActual) ||
                 destinoActual.IsChildOf(hitTransform))
             {
                 return true;
             }
 
-            if (EsEstacionTransferenciaFrontalASRS(destinoActual, destinoActual.position) &&
-                EsEstacionTransferenciaFrontalASRS(hitTransform, hitTransform.position))
+            Transform raizDestino = ObtenerRaizEstanteASRS(destinoActual);
+            Transform raizHit = ObtenerRaizEstanteASRS(hitTransform);
+            if (raizDestino != null && raizHit != null)
             {
-                return true;
+                return raizDestino == raizHit;
             }
         }
         // Si retorna hacia la zona de transferencia / camión en Transportando
         else if (estadoActual == EstadoRobot.Transportando && zonaTransferencia != null)
         {
-            if (hitTransform == zonaTransferencia || 
-                hitTransform.IsChildOf(zonaTransferencia) || 
+            if (hitTransform == zonaTransferencia ||
+                hitTransform.IsChildOf(zonaTransferencia) ||
                 zonaTransferencia.IsChildOf(hitTransform))
             {
                 return true;
@@ -2767,11 +3228,12 @@ public class RobotAMR : MonoBehaviour
         Vector3 origen = transform.position + Vector3.up * 0.5f;
         obstaculoDetectado = false;
 
+        float pitchRayo = EstaEnRampaActiva ? pitchVisualSuave : 0f;
         Vector3[] direcciones = new Vector3[]
         {
-            transform.forward,
-            Quaternion.Euler(0, -15, 0) * transform.forward,
-            Quaternion.Euler(0, 15, 0) * transform.forward
+            Quaternion.Euler(pitchRayo, 0f, 0f) * transform.forward,
+            Quaternion.Euler(pitchRayo, -15f, 0f) * transform.forward,
+            Quaternion.Euler(pitchRayo, 15f, 0f) * transform.forward
         };
 
         foreach (var dir in direcciones)
@@ -2785,8 +3247,9 @@ public class RobotAMR : MonoBehaviour
                     continue;
                 }
 
-                // 2. Filtrar suelo de la bodega
-                if (hit.transform.name.Contains("Suelo") || hit.point.y <= 0.35f)
+                // 2. Filtrar suelo de la bodega y superficie transitable de rampa progresiva / nivelación
+                string nombreHit = hit.transform.name;
+                if (nombreHit.Contains("Suelo") || nombreHit.Contains("Rampa") || nombreHit.Contains("Nivelacion") || nombreHit.Contains("Floor") || hit.point.y <= 0.35f)
                 {
                     Debug.DrawRay(origen, dir * distanciaMaxSensor, Color.cyan);
                     continue;
@@ -3361,8 +3824,9 @@ public class RobotAMR : MonoBehaviour
         bool enFranja = estadoActual != EstadoRobot.Extrayendo &&
                         estadoActual != EstadoRobot.Apagado &&
                         estadoActual != EstadoRobot.FueraDeServicio_Danado &&
-                        transform.position.z >= -4.2f &&
-                        transform.position.z <= 5.5f;
+                        transform.position.x >= 16.0f &&
+                        transform.position.z >= -16.2f &&
+                        transform.position.z <= 10.5f;
 
         if (!enFranja)
         {
@@ -3373,14 +3837,14 @@ public class RobotAMR : MonoBehaviour
         }
 
         Vector3 frente = transform.forward;
-        bool okFront = MuestrearSuperficieTransitable(transform.position + frente * 0.45f, out float yFront, out bool rampaFront);
-        bool okBack = MuestrearSuperficieTransitable(transform.position - frente * 0.45f, out float yBack, out bool rampaBack);
+        bool okFront = MuestrearSuperficieTransitable(transform.position + frente * 0.55f, out float yFront, out bool rampaFront);
+        bool okBack = MuestrearSuperficieTransitable(transform.position - frente * 0.55f, out float yBack, out bool rampaBack);
         bool okCenter = MuestrearSuperficieTransitable(transform.position, out _, out bool rampaCenter);
 
-        if (okFront && okBack && (rampaFront || rampaBack || rampaCenter || Mathf.Abs(yFront - yBack) > 0.03f))
+        if (okFront && okBack && (rampaFront || rampaBack || rampaCenter || Mathf.Abs(yFront - yBack) > 0.025f))
         {
             EstaEnRampaActiva = true;
-            AnguloPendienteGrados = Mathf.Clamp(-Mathf.Atan2(yFront - yBack, 0.90f) * Mathf.Rad2Deg, -28f, 28f);
+            AnguloPendienteGrados = Mathf.Clamp(-Mathf.Atan2(yFront - yBack, 1.10f) * Mathf.Rad2Deg, -14f, 14f);
 
             Vector3 dirMov;
             if (agente != null && agente.enabled && agente.velocity.sqrMagnitude > 0.01f)
@@ -3476,10 +3940,25 @@ public class RobotAMR : MonoBehaviour
             GestionarCompuertaMutex();
         }
 
-        // Consumo pasivo obligatorio por encendido de sistemas lógicos (blindado a 0% en parada de seguridad/interrupción/espera Mutex/cediendo paso)
-        if (!enParadaSeguridadLiDAR && !enEsperaMutex && !cediendoPasoAMR && estadoActual != EstadoRobot.Interrumpido && estadoActual != EstadoRobot.Recargando)
+        // Consumo pasivo diferenciado: espera en cola/pasillo drena al 50% de sistemas lógicos; reposo en sala de carga no drena batería
+        bool turnoActivoEVE = Application.isPlaying && managerEVE != null && managerEVE.turnoIniciado;
+        if (estadoActual != EstadoRobot.Interrumpido && estadoActual != EstadoRobot.Recargando && !enParadaSeguridadLiDAR)
         {
-            bateriaActual -= consumoIdle * Time.deltaTime;
+            if (estadoActual == EstadoRobot.Inactivo)
+            {
+                if (turnoActivoEVE && !acopladoEnPadInductivo && transform.position.z >= ZUmbralPortico)
+                {
+                    bateriaActual -= (consumoIdle * 0.5f) * Time.deltaTime;
+                }
+            }
+            else if (enEsperaMutex || cediendoPasoAMR)
+            {
+                bateriaActual -= (consumoIdle * 0.5f) * Time.deltaTime;
+            }
+            else
+            {
+                bateriaActual -= consumoIdle * Time.deltaTime;
+            }
         }
 
         // Trabajo de elevación / transferencia hidráulica de rodillos (3.0 kW nominales sobre 6,000 Wh)
@@ -3488,6 +3967,18 @@ public class RobotAMR : MonoBehaviour
         {
             float pesoElevacion = pedidoActual != null ? pedidoActual.peso_kg : Pedido.PesoReferenciaBaseKg;
             bateriaActual -= CalcularConsumoElevacionPct(Time.deltaTime, pesoElevacion);
+        }
+
+        // Trabajo gravitacional real durante el ascenso por la rampa progresiva hacia el tráiler
+        float dyReal = tieneCotaYRegistrada ? (transform.position.y - ultimaCotaYRegistrada) : 0f;
+        ultimaCotaYRegistrada = transform.position.y;
+        tieneCotaYRegistrada = true;
+        if (!enParadaSeguridadLiDAR && !enEsperaMutex && !cediendoPasoAMR &&
+            EstaEnRampaActiva && SubiendoRampa && dyReal > 0.0005f && dyReal < 0.50f &&
+            (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando || estadoActual == EstadoRobot.Entregando))
+        {
+            float pesoAscenso = (TieneCargaFisica && pedidoActual != null) ? pedidoActual.peso_kg : 0f;
+            bateriaActual -= CalcularConsumoAscensoGravitacionalPct(dyReal, pesoAscenso);
         }
 
         // Matemáticas de Batería (Termodinámica Inyectada)
@@ -3707,8 +4198,8 @@ public class RobotAMR : MonoBehaviour
         ySuperficie = transform.position.y;
         esRampa = false;
 
-        Vector3 origen = new Vector3(puntoMundo.x, transform.position.y + 1.0f, puntoMundo.z);
-        RaycastHit[] hits = Physics.RaycastAll(origen, Vector3.down, 2.5f, 1 << 0, QueryTriggerInteraction.Ignore);
+        Vector3 origen = new Vector3(puntoMundo.x, transform.position.y + 1.2f, puntoMundo.z);
+        RaycastHit[] hits = Physics.RaycastAll(origen, Vector3.down, 3.0f, 1 << 0, QueryTriggerInteraction.Ignore);
         if (hits == null || hits.Length == 0) return false;
 
         bool encontrado = false;
@@ -3721,14 +4212,14 @@ public class RobotAMR : MonoBehaviour
             if (col.transform == transform || col.transform.IsChildOf(transform)) continue;
 
             string nombre = col.transform.name;
-            bool transitable = nombre.Contains("Suelo") || nombre.Contains("Rampa") || nombre.Contains("Floor");
+            bool transitable = nombre.Contains("Suelo") || nombre.Contains("Rampa") || nombre.Contains("Nivelacion") || nombre.Contains("Floor");
             if (!transitable) continue;
 
             float yHit = hits[i].point.y;
             if (!encontrado || yHit > mejorY)
             {
                 mejorY = yHit;
-                esRampa = nombre.Contains("Rampa");
+                esRampa = nombre.Contains("Rampa") || nombre.Contains("Nivelacion");
                 encontrado = true;
             }
         }
@@ -3752,28 +4243,30 @@ public class RobotAMR : MonoBehaviour
         bool enFranjaRampa = estadoActual != EstadoRobot.Extrayendo &&
                              estadoActual != EstadoRobot.Apagado &&
                              estadoActual != EstadoRobot.FueraDeServicio_Danado &&
-                             transform.position.z >= -4.2f &&
-                             transform.position.z <= 5.5f;
+                             transform.position.x >= 16.0f &&
+                             transform.position.z >= -16.2f &&
+                             transform.position.z <= 10.5f;
 
         if (enFranjaRampa)
         {
             Vector3 frente = transform.forward;
-            bool okFront = MuestrearSuperficieTransitable(transform.position + frente * 0.45f, out float yFront, out bool rampaFront);
-            bool okBack = MuestrearSuperficieTransitable(transform.position - frente * 0.45f, out float yBack, out bool rampaBack);
+            bool okFront = MuestrearSuperficieTransitable(transform.position + frente * 0.55f, out float yFront, out bool rampaFront);
+            bool okBack = MuestrearSuperficieTransitable(transform.position - frente * 0.55f, out float yBack, out bool rampaBack);
             bool okCenter = MuestrearSuperficieTransitable(transform.position, out float yCenter, out bool rampaCenter);
 
             if (okFront && okBack && (rampaFront || rampaBack || rampaCenter || Mathf.Abs(yFront - yBack) > 0.02f))
             {
-                pitchObjetivo = Mathf.Clamp(-Mathf.Atan2(yFront - yBack, 0.90f) * Mathf.Rad2Deg, -28f, 28f);
+                pitchObjetivo = Mathf.Clamp(-Mathf.Atan2(yFront - yBack, 1.10f) * Mathf.Rad2Deg, -14f, 14f);
                 float promedioExtremos = (yFront + yBack) * 0.5f;
                 float ySuperficieRampa = okCenter ? Mathf.Max(promedioExtremos, yCenter) : promedioExtremos;
-                deltaYObjetivo = Mathf.Clamp(ySuperficieRampa - transform.position.y + 0.02f, -0.15f, 0.45f);
+                deltaYObjetivo = Mathf.Clamp(ySuperficieRampa - transform.position.y + 0.02f, -0.15f, 0.35f);
             }
         }
 
-        float factorLerp = Mathf.Clamp01(Time.deltaTime * 12f);
-        pitchVisualSuave = Mathf.Lerp(pitchVisualSuave, pitchObjetivo, factorLerp);
-        deltaYVisualSuave = Mathf.Lerp(deltaYVisualSuave, deltaYObjetivo, factorLerp);
+        float factorLerpPitch = Mathf.Clamp01(Time.deltaTime * 8f);
+        float factorLerpY = Mathf.Clamp01(Time.deltaTime * 10f);
+        pitchVisualSuave = Mathf.Lerp(pitchVisualSuave, pitchObjetivo, factorLerpPitch);
+        deltaYVisualSuave = Mathf.Lerp(deltaYVisualSuave, deltaYObjetivo, factorLerpY);
 
         Quaternion rotPitch = Quaternion.Euler(pitchVisualSuave, 0f, 0f);
         Vector3 offsetVertical = new Vector3(0f, deltaYVisualSuave, 0f);

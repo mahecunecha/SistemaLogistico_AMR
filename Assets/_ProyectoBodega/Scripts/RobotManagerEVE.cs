@@ -31,6 +31,14 @@ public class RobotManagerEVE : MonoBehaviour
     public Transform[] waypoints;
     public float velocidadVuelo = 5f;
     private int indiceWaypointActual = 0;
+    public int IndiceWaypointActual => indiceWaypointActual;
+    private float parametroRielActual = 0f;
+    private bool parametroRielInicializado = false;
+    private float tiempoUltimaEvaluacionFlujo = -999f;
+    private bool tieneObjetivoFlujoActivo = false;
+    private Vector3 puntoInteresFlujoCache = new Vector3(-26.5f, 1.5f, -18.0f);
+    private float parametroRielObjetivoCache = 0f;
+    private bool enDesplazamientoAcompanamiento = false;
 
     [Header("Arquitectura Energética WMS (IEC 61508)")]
     // EVE opera como Orquestador Maestro SIL-3 alimentado por Bus Aéreo PoE++ 48V DC continuo.
@@ -39,12 +47,23 @@ public class RobotManagerEVE : MonoBehaviour
     public string estadoAlimentacionWMS = "Bus Aéreo PoE++ 48V DC Activo — Disponibilidad 24/7 Garantizada";
 
     [Header("Confinamiento Aéreo Espacial (AABB)")]
-    public const float LimiteXMin = -38.0f;
-    public const float LimiteXMax = 52.0f;
-    public const float AltitudMin = 9.2f;
-    public const float AltitudMax = 10.5f;
-    public const float LimiteZMin = -43.0f;
-    public const float LimiteZMax = -7.5f;
+    public const float LimiteXMin = -36.5f;
+    public const float LimiteXMax = 12.5f;
+    public const float AltitudMin = 9.20f;
+    public const float AltitudMax = 10.00f;
+    public const float LimiteZMin = -57.0f;
+    public const float LimiteZMax = -8.0f;
+
+    public const float RielXMin = -26.5f;
+    public const float RielXMax = 11.0f;
+    public const float RielZMin = -55.0f;
+    public const float RielZMax = -10.0f;
+    public const float RielAltitudNominal = 9.50f;
+    public const float LongitudTramoOesteEste = RielZMax - RielZMin; // 45.0 m
+    public const float LongitudTramoSurNorte = RielXMax - RielXMin;  // 37.5 m
+    public const float PerimetroRielTotal = 2f * (LongitudTramoOesteEste + LongitudTramoSurNorte); // 165.0 m
+    public const float HisteresisObjetivoFlujoSeg = 0.85f;
+    public const float ZonaMuertaRielMetros = 2.0f;
 
     [Header("Integración TMS (Módulo 5)")]
     public ModuloDespachoTMS gestorTMS;
@@ -62,14 +81,50 @@ public class RobotManagerEVE : MonoBehaviour
     public bool turnoIniciado = false;
     private bool sesionOperativaIniciada = false;
     private bool relevo24_7Activo = false;
-    private Dictionary<string, Transform> directorioBodega = new Dictionary<string, Transform>();
+    private Dictionary<string, Transform> directorioBodega = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
+
+    public enum EstadoSlotInventario
+    {
+        Disponible,
+        ReservadoEnCola,
+        EnTransito,
+        Entregado
+    }
+
+    public class RegistroSlotInventario
+    {
+        public string Coordenada;
+        public string IdEstante;
+        public Transform EstanteRaiz;
+        public Transform PuntoAcople;
+        public Transform SlotTransform;
+        public GameObject VisualPalletStock;
+        public EstadoSlotInventario Estado;
+        public string IdPalletAsignado;
+    }
+
+    private readonly Dictionary<string, RegistroSlotInventario> inventarioSlotsBodega = new Dictionary<string, RegistroSlotInventario>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<RegistroSlotInventario>> slotsPorEstante = new Dictionary<string, List<RegistroSlotInventario>>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> aliasEstantesOperativos = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> ordenEstantesOperativos = new List<string>(8);
+    private readonly List<Pedido> colaPedidosPendientesWMS = new List<Pedido>();
+    private bool inventarioEstanteriasActivo = false;
+
+    public bool InventarioEstanteriasActivo => inventarioEstanteriasActivo;
+    public int CapacidadTotalInventarioSlots => inventarioSlotsBodega.Count;
+    public int StockDisponibleTotal => ContarSlotsPorEstado(EstadoSlotInventario.Disponible);
+    public int StockReservadoOEnTransito => ContarSlotsPorEstado(EstadoSlotInventario.ReservadoEnCola) + ContarSlotsPorEstado(EstadoSlotInventario.EnTransito);
+    public int StockEntregadoTotal => ContarSlotsPorEstado(EstadoSlotInventario.Entregado);
+    public int CantidadEstantesOperativos => ordenEstantesOperativos.Count;
+    public IReadOnlyDictionary<string, Transform> DirectorioBodega => directorioBodega;
+    public IReadOnlyList<Pedido> ColaPedidosPendientesWMS => colaPedidosPendientesWMS;
 
     [Header("Cola Acumulativa WMS en Vivo")]
     public int palletsEnColaWMS = 0;
     public int palletsCompletadosTurno = 0;
     public bool flotaEscaladaDual = false;
     private List<Pedido> plantillaPedidosFisicos = new List<Pedido>();
-    private readonly Queue<Pedido> colaPrioritariaReasignacion = new Queue<Pedido>();
+    private readonly List<Pedido> colaPrioritariaReasignacion = new List<Pedido>();
     private readonly Queue<RobotAMR.PalletEnPasillo> colaPalletsEnPasillo = new Queue<RobotAMR.PalletEnPasillo>();
     private int indiceFilaManifiestoGlobal = 0;
     private float tiempoProximoDespachoPermitido = 0f;
@@ -167,7 +222,9 @@ public class RobotManagerEVE : MonoBehaviour
     // Eficiencia Unitaria (1 AMR) y Promedio Dual (2 AMRs)
     public const float UmbralEficienciaSegundoAMR = 85.0f;
     public const float UmbralEficienciaDualBuzon = 78.0f;
-    public const float TasaNominalPalletHora1AMR = 40.0f;
+    public const float TasaNominalPalletHora1AMR = 18.0f;
+    public const float VentanaAutonomaBuffer1AMRHoras = 2.0f;
+    public const float VentanaAutonomaBuffer2AMRsHoras = 3.5f;
     public const float DistanciaCicloReferenciaTramoM = 85.5f;
     public const float TiempoManiobraReferenciaSeg = 6.10f;
 
@@ -226,6 +283,7 @@ public class RobotManagerEVE : MonoBehaviour
             if (tmsSuscritoEventos != null)
             {
                 tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
+                tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
             }
             tmsSuscritoEventos = gestorTMS;
         }
@@ -233,7 +291,14 @@ public class RobotManagerEVE : MonoBehaviour
         {
             tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
             tmsSuscritoEventos.OnMuellesDisponiblesNuevamente += OnMuellesTMSDisponiblesNuevamente;
+            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
+            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion += OnEstibaConfirmadaEnCamionTMS;
         }
+    }
+
+    private void OnEstibaConfirmadaEnCamionTMS(Pedido pedidoEntregado, int numeroCamion, int slotLIFO)
+    {
+        ConfirmarDescuentoSlotEntregado(pedidoEntregado);
     }
 
     private void OnMuellesTMSDisponiblesNuevamente()
@@ -332,6 +397,7 @@ public class RobotManagerEVE : MonoBehaviour
         if (tmsSuscritoEventos != null)
         {
             tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
+            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
             tmsSuscritoEventos = null;
         }
         if (Instance == this)
@@ -349,6 +415,7 @@ public class RobotManagerEVE : MonoBehaviour
     public void ReiniciarContadoresIncidentesTurno()
     {
         colaPrioritariaReasignacion.Clear();
+        colaPedidosPendientesWMS.Clear();
         colaPalletsEnPasillo.Clear();
         slotsTecnicosOcupados.Clear();
         contadorDescargasCriticasTurno = 0;
@@ -408,6 +475,7 @@ public class RobotManagerEVE : MonoBehaviour
 
         // Arranque en blanco / Standby real
         SuscribirEventosTMS();
+        InicializarInventarioEstanterias();
         gestorTMS?.ReiniciarEstadoMuelles();
         FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.LimpiarTablaStandby();
         DashboardUI.Instance?.ConfigurarReservaAMR02(false);
@@ -424,11 +492,406 @@ public class RobotManagerEVE : MonoBehaviour
         NotificarCambioEstadoAdmisionJSON();
     }
 
+    public static GameObject ResolverVisualPalletSlot(Transform slotTransform)
+    {
+        if (slotTransform == null) return null;
+        Transform stock = slotTransform.Find("Pallet_Stock");
+        if (stock != null) return stock.gameObject;
+        Transform cervezas = slotTransform.Find("PalletCervezas");
+        if (cervezas != null) return cervezas.gameObject;
+        if (slotTransform.childCount > 0) return slotTransform.GetChild(0).gameObject;
+        return null;
+    }
+
+    private static string ResolverIdCanonicoEstante(string nombreEstante, int indiceSecuencial)
+    {
+        if (string.IsNullOrEmpty(nombreEstante)) return $"E{indiceSecuencial}";
+        if (nombreEstante.Equals("ASRS_Estante_01", StringComparison.OrdinalIgnoreCase)) return "E1";
+        if (nombreEstante.Equals("ASRS_Estante_Heroe", StringComparison.OrdinalIgnoreCase) ||
+            nombreEstante.Equals("ASRS_Estante_02", StringComparison.OrdinalIgnoreCase)) return "E2";
+        if (nombreEstante.Equals("ASRS_Estante_03", StringComparison.OrdinalIgnoreCase)) return "E3";
+        if (nombreEstante.Equals("ASRS_Estante_04", StringComparison.OrdinalIgnoreCase)) return "E4";
+        if (nombreEstante.Equals("ASRS_Estante_05", StringComparison.OrdinalIgnoreCase)) return "E5";
+        if (nombreEstante.Equals("ASRS_Estante_06", StringComparison.OrdinalIgnoreCase)) return "E6";
+        if (nombreEstante.Equals("ASRS_Estante_07", StringComparison.OrdinalIgnoreCase)) return "E7";
+        if (nombreEstante.Equals("ASRS_Estante_08", StringComparison.OrdinalIgnoreCase)) return "E8";
+        return $"E{indiceSecuencial}";
+    }
+
+    private static int ResolverOrdenCanonicoEstante(Transform estante)
+    {
+        if (estante == null) return 999;
+        return estante.position.z >= RobotAMR.ZDivisoriaAvenidaCentral ? 0 : 1;
+    }
+
+    public int InicializarInventarioEstanterias()
+    {
+        inventarioSlotsBodega.Clear();
+        slotsPorEstante.Clear();
+        aliasEstantesOperativos.Clear();
+        ordenEstantesOperativos.Clear();
+        colaPedidosPendientesWMS.Clear();
+        directorioBodega.Clear();
+        inventarioEstanteriasActivo = false;
+
+        GameObject fabrica = GameObject.Find("Fabrica_Bodega");
+        Transform assetParent = fabrica != null ? fabrica.transform.Find("Asset") : null;
+        if (assetParent == null)
+        {
+            return 0;
+        }
+
+        List<Transform> estantesEnEscena = new List<Transform>(8);
+        for (int i = 0; i < assetParent.childCount; i++)
+        {
+            Transform hijo = assetParent.GetChild(i);
+            if (hijo != null && hijo.gameObject.activeInHierarchy &&
+                hijo.name.StartsWith("ASRS_Estante", StringComparison.OrdinalIgnoreCase))
+            {
+                estantesEnEscena.Add(hijo);
+            }
+        }
+
+        if (estantesEnEscena.Count == 0)
+        {
+            return 0;
+        }
+
+        // Orden determinista: Batería Norte (E1..E4) y luego Batería Frontal/Sur (E5..E8), ambas Oeste -> Este
+        estantesEnEscena.Sort((a, b) =>
+        {
+            int cmpBateria = ResolverOrdenCanonicoEstante(a).CompareTo(ResolverOrdenCanonicoEstante(b));
+            return cmpBateria != 0 ? cmpBateria : a.position.x.CompareTo(b.position.x);
+        });
+
+        List<Transform> puntosAcople = new List<Transform>(estantesEnEscena.Count);
+        string[] nombresNiveles = { "Nivel_1", "Nivel_2", "Nivel_3" };
+        string[] nombresCarriles = { "Carril_Oeste", "Carril_Este" };
+
+        for (int r = 0; r < estantesEnEscena.Count; r++)
+        {
+            Transform raizEstante = estantesEnEscena[r];
+            string idEstante = ResolverIdCanonicoEstante(raizEstante.name, r + 1);
+            Transform puntoAcople = raizEstante.Find("Ascensor_VLM/Punto_Acople_AMR");
+            if (puntoAcople != null)
+            {
+                puntosAcople.Add(puntoAcople);
+            }
+
+            if (!ordenEstantesOperativos.Contains(idEstante))
+            {
+                ordenEstantesOperativos.Add(idEstante);
+            }
+            if (!slotsPorEstante.ContainsKey(idEstante))
+            {
+                slotsPorEstante[idEstante] = new List<RegistroSlotInventario>(48);
+            }
+            aliasEstantesOperativos[idEstante] = idEstante;
+            aliasEstantesOperativos[raizEstante.name] = idEstante;
+            if (idEstante.Equals("E2", StringComparison.OrdinalIgnoreCase))
+            {
+                aliasEstantesOperativos["ASRS_Estante_02"] = "E2";
+            }
+
+            for (int n = 0; n < nombresNiveles.Length; n++)
+            {
+                Transform nivelTr = raizEstante.Find(nombresNiveles[n]);
+                if (nivelTr == null) continue;
+
+                for (int c = 0; c < nombresCarriles.Length; c++)
+                {
+                    Transform carrilTr = nivelTr.Find(nombresCarriles[c]);
+                    if (carrilTr == null) continue;
+
+                    string codigoLado = (c == 0) ? "O" : "E";
+                    int posEnCarril = 0;
+
+                    for (int s = 0; s < carrilTr.childCount; s++)
+                    {
+                        Transform slotTr = carrilTr.GetChild(s);
+                        if (slotTr == null) continue;
+                        if (slotTr.name.StartsWith("Riel_", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        posEnCarril++;
+                        bool esSlotNombradoExplicito = !slotTr.name.StartsWith("Pallet_Decorativo", StringComparison.OrdinalIgnoreCase);
+                        string coord = esSlotNombradoExplicito
+                            ? slotTr.name
+                            : $"{idEstante}-N{n + 1}-{codigoLado}{posEnCarril:00}";
+
+                        if (inventarioSlotsBodega.ContainsKey(coord))
+                        {
+                            coord = $"{idEstante}-{coord}";
+                        }
+
+                        GameObject visual = ResolverVisualPalletSlot(slotTr);
+                        if (visual != null && !visual.activeSelf)
+                        {
+                            visual.SetActive(true);
+                        }
+
+                        RegistroSlotInventario reg = new RegistroSlotInventario
+                        {
+                            Coordenada = coord,
+                            IdEstante = idEstante,
+                            EstanteRaiz = raizEstante,
+                            PuntoAcople = puntoAcople,
+                            SlotTransform = slotTr,
+                            VisualPalletStock = visual,
+                            Estado = EstadoSlotInventario.Disponible,
+                            IdPalletAsignado = string.Empty
+                        };
+
+                        inventarioSlotsBodega[coord] = reg;
+                        slotsPorEstante[idEstante].Add(reg);
+                        directorioBodega[coord] = slotTr;
+                    }
+                }
+            }
+        }
+
+        RobotAMR.RegistrarPuntosAcopleASRS(puntosAcople);
+        inventarioEstanteriasActivo = inventarioSlotsBodega.Count > 0;
+        return inventarioSlotsBodega.Count;
+    }
+
+    public void RegistrarInventarioLogico(IEnumerable<(string coordenada, string idEstante, Transform slotTransform, Transform puntoAcople)> slots)
+    {
+        inventarioSlotsBodega.Clear();
+        slotsPorEstante.Clear();
+        aliasEstantesOperativos.Clear();
+        ordenEstantesOperativos.Clear();
+        colaPedidosPendientesWMS.Clear();
+        directorioBodega.Clear();
+        inventarioEstanteriasActivo = false;
+
+        if (slots == null) return;
+
+        List<Transform> puntosAcople = new List<Transform>();
+        foreach (var item in slots)
+        {
+            if (string.IsNullOrWhiteSpace(item.coordenada) || string.IsNullOrWhiteSpace(item.idEstante)) continue;
+            if (inventarioSlotsBodega.ContainsKey(item.coordenada)) continue;
+
+            if (!ordenEstantesOperativos.Contains(item.idEstante))
+            {
+                ordenEstantesOperativos.Add(item.idEstante);
+            }
+            if (!slotsPorEstante.ContainsKey(item.idEstante))
+            {
+                slotsPorEstante[item.idEstante] = new List<RegistroSlotInventario>();
+            }
+            aliasEstantesOperativos[item.idEstante] = item.idEstante;
+            if (item.slotTransform != null)
+            {
+                Transform raiz = RobotAMR.ObtenerRaizEstanteASRS(item.slotTransform);
+                if (raiz != null)
+                {
+                    aliasEstantesOperativos[raiz.name] = item.idEstante;
+                }
+            }
+
+            if (item.puntoAcople != null && !puntosAcople.Contains(item.puntoAcople))
+            {
+                puntosAcople.Add(item.puntoAcople);
+            }
+
+            GameObject visual = ResolverVisualPalletSlot(item.slotTransform);
+            if (visual != null && !visual.activeSelf)
+            {
+                visual.SetActive(true);
+            }
+
+            RegistroSlotInventario reg = new RegistroSlotInventario
+            {
+                Coordenada = item.coordenada,
+                IdEstante = item.idEstante,
+                EstanteRaiz = RobotAMR.ObtenerRaizEstanteASRS(item.slotTransform),
+                PuntoAcople = item.puntoAcople,
+                SlotTransform = item.slotTransform,
+                VisualPalletStock = visual,
+                Estado = EstadoSlotInventario.Disponible,
+                IdPalletAsignado = string.Empty
+            };
+
+            inventarioSlotsBodega[item.coordenada] = reg;
+            slotsPorEstante[item.idEstante].Add(reg);
+            if (item.slotTransform != null)
+            {
+                directorioBodega[item.coordenada] = item.slotTransform;
+            }
+        }
+
+        if (puntosAcople.Count > 0)
+        {
+            RobotAMR.RegistrarPuntosAcopleASRS(puntosAcople);
+        }
+        inventarioEstanteriasActivo = inventarioSlotsBodega.Count > 0;
+    }
+
+    public int ContarSlotsPorEstado(EstadoSlotInventario estado)
+    {
+        int total = 0;
+        foreach (var kvp in inventarioSlotsBodega)
+        {
+            if (kvp.Value != null && kvp.Value.Estado == estado)
+            {
+                total++;
+            }
+        }
+        return total;
+    }
+
+    public int ContarStockDisponibleEnEstante(string idEstanteOAlias)
+    {
+        if (string.IsNullOrWhiteSpace(idEstanteOAlias)) return 0;
+        if (!aliasEstantesOperativos.TryGetValue(idEstanteOAlias, out string idCanonico)) return 0;
+        if (!slotsPorEstante.TryGetValue(idCanonico, out List<RegistroSlotInventario> lista)) return 0;
+
+        int disponibles = 0;
+        for (int i = 0; i < lista.Count; i++)
+        {
+            if (lista[i] != null && lista[i].Estado == EstadoSlotInventario.Disponible)
+            {
+                disponibles++;
+            }
+        }
+        return disponibles;
+    }
+
+    public bool TryObtenerEstadoSlot(string coordenada, out EstadoSlotInventario estado)
+    {
+        if (!string.IsNullOrEmpty(coordenada) &&
+            inventarioSlotsBodega.TryGetValue(coordenada, out RegistroSlotInventario reg) &&
+            reg != null)
+        {
+            estado = reg.Estado;
+            return true;
+        }
+        estado = EstadoSlotInventario.Disponible;
+        return false;
+    }
+
+    public string ResolverIdEstanteDeCoordenada(string coordenada)
+    {
+        if (string.IsNullOrWhiteSpace(coordenada)) return string.Empty;
+        if (inventarioSlotsBodega.TryGetValue(coordenada, out RegistroSlotInventario reg) && reg != null)
+        {
+            return reg.IdEstante;
+        }
+        if (aliasEstantesOperativos.TryGetValue(coordenada, out string idCanonico))
+        {
+            return idCanonico;
+        }
+        return string.Empty;
+    }
+
+    private string ResolverIdEstanteDeRobot(RobotAMR robot)
+    {
+        if (robot == null) return string.Empty;
+        if (robot.PedidoActual != null && !string.IsNullOrEmpty(robot.PedidoActual.coordenada_bodega))
+        {
+            string idPorCoord = ResolverIdEstanteDeCoordenada(robot.PedidoActual.coordenada_bodega);
+            if (!string.IsNullOrEmpty(idPorCoord)) return idPorCoord;
+        }
+        if (robot.DestinoActual != null)
+        {
+            Transform raiz = RobotAMR.ObtenerRaizEstanteASRS(robot.DestinoActual);
+            if (raiz != null && aliasEstantesOperativos.TryGetValue(raiz.name, out string idPorRaiz))
+            {
+                return idPorRaiz;
+            }
+            if (raiz != null) return raiz.name;
+        }
+        return string.Empty;
+    }
+
+    public void NotificarSlotExtraidoEnTransito(Pedido pedido, Transform destinoSlot = null)
+    {
+        if (!inventarioEstanteriasActivo) return;
+
+        RegistroSlotInventario reg = null;
+        if (pedido != null && !string.IsNullOrEmpty(pedido.coordenada_bodega))
+        {
+            inventarioSlotsBodega.TryGetValue(pedido.coordenada_bodega, out reg);
+        }
+        if (reg == null && destinoSlot != null)
+        {
+            foreach (var kvp in inventarioSlotsBodega)
+            {
+                if (kvp.Value != null && kvp.Value.SlotTransform == destinoSlot)
+                {
+                    reg = kvp.Value;
+                    break;
+                }
+            }
+        }
+        if (reg == null) return;
+
+        if (reg.Estado != EstadoSlotInventario.Entregado)
+        {
+            reg.Estado = EstadoSlotInventario.EnTransito;
+            if (pedido != null && !string.IsNullOrEmpty(pedido.id_pallet))
+            {
+                reg.IdPalletAsignado = pedido.id_pallet;
+            }
+        }
+        if (reg.VisualPalletStock != null && reg.VisualPalletStock.activeSelf)
+        {
+            reg.VisualPalletStock.SetActive(false);
+        }
+    }
+
+    public bool ConfirmarDescuentoSlotEntregado(Pedido pedido)
+    {
+        if (!inventarioEstanteriasActivo || pedido == null) return false;
+
+        RegistroSlotInventario reg = null;
+        if (!string.IsNullOrEmpty(pedido.coordenada_bodega))
+        {
+            inventarioSlotsBodega.TryGetValue(pedido.coordenada_bodega, out reg);
+        }
+        if (reg == null && !string.IsNullOrEmpty(pedido.id_pallet))
+        {
+            foreach (var kvp in inventarioSlotsBodega)
+            {
+                if (kvp.Value != null && kvp.Value.IdPalletAsignado == pedido.id_pallet)
+                {
+                    reg = kvp.Value;
+                    break;
+                }
+            }
+        }
+        if (reg == null) return false;
+
+        reg.Estado = EstadoSlotInventario.Entregado;
+        if (reg.VisualPalletStock != null && reg.VisualPalletStock.activeSelf)
+        {
+            reg.VisualPalletStock.SetActive(false);
+        }
+        return true;
+    }
+
+    private void RestaurarInventarioCompletoAlInicioTurno()
+    {
+        colaPedidosPendientesWMS.Clear();
+        foreach (var kvp in inventarioSlotsBodega)
+        {
+            RegistroSlotInventario reg = kvp.Value;
+            if (reg == null) continue;
+            reg.Estado = EstadoSlotInventario.Disponible;
+            reg.IdPalletAsignado = string.Empty;
+            if (reg.VisualPalletStock != null && !reg.VisualPalletStock.activeSelf)
+            {
+                reg.VisualPalletStock.SetActive(true);
+            }
+        }
+    }
+
     void CargarManifiesto()
     {
         string ruta = Path.Combine(Application.streamingAssetsPath, "manifiesto.json");
         plantillaPedidosFisicos.Clear();
-        directorioBodega.Clear();
+        int slotsEscena = InicializarInventarioEstanterias();
 
         if (File.Exists(ruta))
         {
@@ -448,7 +911,7 @@ public class RobotManagerEVE : MonoBehaviour
                 }
             }
 
-            Debug.Log($"<color=green>EVE:</color> Directorio físico cacheado ({plantillaPedidosFisicos.Count} puntos). Sistema listo en Standby.");
+            Debug.Log($"<color=green>EVE:</color> Directorio físico cacheado ({directorioBodega.Count} slots en {ordenEstantesOperativos.Count} estanterías; inventario={slotsEscena}). Sistema listo en Standby.");
         }
         else
         {
@@ -499,6 +962,7 @@ public class RobotManagerEVE : MonoBehaviour
 
         DashboardUI.Instance?.RegistrarLog($"<color=cyan>[MATRIZ LIFO]:</color> Estiba {pedidoEntregado.id_pallet} apilada en Posición #{matrizLIFOCamion.Count} (Peso acumulado: {pesoAcumuladoCamion:F0} kg / {CapacidadMaximaCamionKg:F0} kg)");
         Debug.Log($"<color=cyan>[MATRIZ LIFO]:</color> Estiba {pedidoEntregado.id_pallet} apilada en Posición #{matrizLIFOCamion.Count}. Peso acumulado: {pesoAcumuladoCamion:F0} kg.");
+        ConfirmarDescuentoSlotEntregado(pedidoEntregado);
     }
 
     public void ConfirmarEntregaExitosa(RobotAMR robotEntregador = null)
@@ -678,6 +1142,7 @@ public class RobotManagerEVE : MonoBehaviour
         ReiniciarContadoresIncidentesTurno();
         RelojSimuladorTurno.ReiniciarRelojTurno(0.0f);
         RobotAMR.LimpiarEstaticosTrafico();
+        ReiniciarPosicionYRielEVE();
     }
 
     public void ReiniciarTurnoCompleto()
@@ -707,6 +1172,7 @@ public class RobotManagerEVE : MonoBehaviour
         ReiniciarContadoresIncidentesTurno();
         RelojSimuladorTurno.ReiniciarRelojTurno(0.0f);
         RobotAMR.LimpiarEstaticosTrafico();
+        ReiniciarPosicionYRielEVE();
 
         manifiestoActual = new Manifiesto { pedidos = new List<Pedido>() };
         matrizLIFOCamion.Clear();
@@ -766,12 +1232,13 @@ public class RobotManagerEVE : MonoBehaviour
         foreach (var kvp in directorioBodega)
         {
             if (kvp.Value == null) continue;
-            Transform stock = kvp.Value.Find("Pallet_Stock");
-            if (stock != null && !stock.gameObject.activeSelf)
+            GameObject visual = ResolverVisualPalletSlot(kvp.Value);
+            if (visual != null && !visual.activeSelf)
             {
-                stock.gameObject.SetActive(true);
+                visual.SetActive(true);
             }
         }
+        RestaurarInventarioCompletoAlInicioTurno();
 
         if (obstaculoPasilloISO != null && obstaculoPasilloISO.activeSelf)
         {
@@ -812,6 +1279,7 @@ public class RobotManagerEVE : MonoBehaviour
         if (turnoCerrado || operacionDetenidaPorSeguridad || turnoEnFaseCritica) return;
         if (palletsEnColaWMS <= 0) return;
         if (colaPalletsEnPasillo.Count == 0 && colaPrioritariaReasignacion.Count == 0 &&
+            colaPedidosPendientesWMS.Count == 0 &&
             (plantillaPedidosFisicos == null || plantillaPedidosFisicos.Count == 0))
         {
             return;
@@ -906,6 +1374,73 @@ public class RobotManagerEVE : MonoBehaviour
         return null;
     }
 
+    private HashSet<string> ObtenerEstantesOcupadosPorOtrosAMRs(RobotAMR robotExcluido)
+    {
+        HashSet<string> ocupados = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RobotAMR[] flota = new RobotAMR[] { robotAMR_01, robotAMR_02, robotAMR_03 };
+        for (int i = 0; i < flota.Length; i++)
+        {
+            RobotAMR otro = flota[i];
+            if (otro == null || otro == robotExcluido || !otro.gameObject.activeInHierarchy) continue;
+
+            if (otro.estadoActual == RobotAMR.EstadoRobot.En_Transito ||
+                otro.estadoActual == RobotAMR.EstadoRobot.Extrayendo ||
+                otro.EstaEvacuandoEstacionASRS())
+            {
+                string idEstante = ResolverIdEstanteDeRobot(otro);
+                if (!string.IsNullOrEmpty(idEstante))
+                {
+                    ocupados.Add(idEstante);
+                }
+            }
+        }
+        return ocupados;
+    }
+
+    private int SeleccionarIndicePedidoBalanceado(List<Pedido> lista, HashSet<string> estantesOcupados)
+    {
+        if (lista == null || lista.Count == 0) return -1;
+
+        if (estantesOcupados != null && estantesOcupados.Count > 0)
+        {
+            for (int i = 0; i < lista.Count; i++)
+            {
+                Pedido p = lista[i];
+                if (p == null) continue;
+                string idEstante = ResolverIdEstanteDeCoordenada(p.coordenada_bodega);
+                if (!string.IsNullOrEmpty(idEstante) && !estantesOcupados.Contains(idEstante))
+                {
+                    return i;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    public Pedido SeleccionarSiguientePedidoBalanceado(RobotAMR robotDestino, out bool desdeReasignacion, out int indiceEnLista)
+    {
+        HashSet<string> ocupados = ObtenerEstantesOcupadosPorOtrosAMRs(robotDestino);
+
+        if (colaPrioritariaReasignacion.Count > 0)
+        {
+            desdeReasignacion = true;
+            indiceEnLista = SeleccionarIndicePedidoBalanceado(colaPrioritariaReasignacion, ocupados);
+            return indiceEnLista >= 0 ? colaPrioritariaReasignacion[indiceEnLista] : null;
+        }
+
+        if (colaPedidosPendientesWMS.Count > 0)
+        {
+            desdeReasignacion = false;
+            indiceEnLista = SeleccionarIndicePedidoBalanceado(colaPedidosPendientesWMS, ocupados);
+            return indiceEnLista >= 0 ? colaPedidosPendientesWMS[indiceEnLista] : null;
+        }
+
+        desdeReasignacion = false;
+        indiceEnLista = -1;
+        return null;
+    }
+
     private bool DespacharPedidoARobot(RobotAMR robot)
     {
         if (turnoCerrado || operacionDetenidaPorSeguridad || turnoEnFaseCritica) return false;
@@ -922,23 +1457,25 @@ public class RobotManagerEVE : MonoBehaviour
             return false;
         }
 
-        bool desdeColaReasignacion = colaPrioritariaReasignacion.Count > 0;
-        if (!desdeColaReasignacion && (plantillaPedidosFisicos == null || plantillaPedidosFisicos.Count == 0))
+        Pedido pedido = SeleccionarSiguientePedidoBalanceado(robot, out bool desdeColaReasignacion, out int indiceElegido);
+        bool desdeColaInventario = !desdeColaReasignacion && pedido != null && indiceElegido >= 0;
+
+        if (pedido != null && pedido.peso_kg <= 0f)
         {
-            return false;
+            pedido.peso_kg = Pedido.PesoReferenciaBaseKg;
         }
 
-        Pedido pedido;
-        if (desdeColaReasignacion)
+        if (pedido == null)
         {
-            pedido = colaPrioritariaReasignacion.Peek();
-            if (pedido != null && pedido.peso_kg <= 0f)
+            if (inventarioEstanteriasActivo)
             {
-                pedido.peso_kg = Pedido.PesoReferenciaBaseKg;
+                return false;
             }
-        }
-        else
-        {
+            if (plantillaPedidosFisicos == null || plantillaPedidosFisicos.Count == 0)
+            {
+                return false;
+            }
+
             Pedido plantilla = plantillaPedidosFisicos[Mathf.Abs(indicePedidoActual) % plantillaPedidosFisicos.Count];
             float pesoAsignado = GenerarPesoIndustrialPedido(indicePedidoActual, semillaVariacionPeso);
             string idPallet = $"PAL-{8491 + indicePedidoActual}";
@@ -957,9 +1494,14 @@ public class RobotManagerEVE : MonoBehaviour
         bool ok = DespacharPedidoEspecificoARobot(robot, pedido);
         if (ok)
         {
-            if (desdeColaReasignacion)
+            if (desdeColaReasignacion && indiceElegido >= 0 && indiceElegido < colaPrioritariaReasignacion.Count)
             {
-                colaPrioritariaReasignacion.Dequeue();
+                colaPrioritariaReasignacion.RemoveAt(indiceElegido);
+            }
+            else if (desdeColaInventario && indiceElegido >= 0 && indiceElegido < colaPedidosPendientesWMS.Count)
+            {
+                colaPedidosPendientesWMS.RemoveAt(indiceElegido);
+                indicePedidoActual++;
             }
             else
             {
@@ -1507,7 +2049,7 @@ public class RobotManagerEVE : MonoBehaviour
     public void ReencolarPedidoPorRetiroPreventivo(Pedido pedido)
     {
         if (pedido == null) return;
-        colaPrioritariaReasignacion.Enqueue(pedido);
+        colaPrioritariaReasignacion.Add(pedido);
         palletsEnColaWMS = Mathf.Max(palletsEnColaWMS, 1);
     }
 
@@ -1527,7 +2069,7 @@ public class RobotManagerEVE : MonoBehaviour
         }
         else if (pedidoHuerfano != null)
         {
-            colaPrioritariaReasignacion.Enqueue(pedidoHuerfano);
+            colaPrioritariaReasignacion.Add(pedidoHuerfano);
             palletsEnColaWMS = Mathf.Max(palletsEnColaWMS, 1);
         }
     }
@@ -1953,31 +2495,242 @@ public class RobotManagerEVE : MonoBehaviour
         return null;
     }
 
+    public void ReiniciarPosicionYRielEVE()
+    {
+        indiceWaypointActual = 0;
+        parametroRielActual = 0f;
+        parametroRielInicializado = true;
+        tiempoUltimaEvaluacionFlujo = -999f;
+        tieneObjetivoFlujoActivo = false;
+        enDesplazamientoAcompanamiento = false;
+        Vector3 posInicial = (waypoints != null && waypoints.Length > 0 && waypoints[0] != null)
+            ? AcotarPosicionAABB(waypoints[0].position)
+            : EvaluarPosicionEnPerimetroRiel(0f);
+        transform.position = posInicial;
+        transform.rotation = Quaternion.identity;
+    }
+
+    public static Vector3 AcotarPosicionAABB(Vector3 pos)
+    {
+        pos.x = Mathf.Clamp(pos.x, LimiteXMin, LimiteXMax);
+        pos.y = Mathf.Clamp(pos.y, AltitudMin, AltitudMax);
+        pos.z = Mathf.Clamp(pos.z, LimiteZMin, LimiteZMax);
+        return pos;
+    }
+
+    public static Vector3 EvaluarPosicionEnPerimetroRiel(float parametroPerimetro)
+    {
+        float s = Mathf.Repeat(parametroPerimetro, PerimetroRielTotal);
+        float c1 = LongitudTramoOesteEste;
+        float c2 = c1 + LongitudTramoSurNorte;
+        float c3 = c2 + LongitudTramoOesteEste;
+
+        if (s < c1)
+        {
+            return new Vector3(RielXMin, RielAltitudNominal, RielZMax - s);
+        }
+        if (s < c2)
+        {
+            return new Vector3(RielXMin + (s - c1), RielAltitudNominal, RielZMin);
+        }
+        if (s < c3)
+        {
+            return new Vector3(RielXMax, RielAltitudNominal, RielZMin + (s - c2));
+        }
+        return new Vector3(RielXMax - (s - c3), RielAltitudNominal, RielZMax);
+    }
+
+    public static Vector3 ProyectarPuntoSobrePerimetroRiel(Vector3 puntoObjetivo, out float parametroPerimetro)
+    {
+        // Tramo 0 (Oeste): X = RielXMin (-26.5), Z de -10.0 a -55.0
+        float zProj0 = Mathf.Clamp(puntoObjetivo.z, RielZMin, RielZMax);
+        float dx0 = puntoObjetivo.x - RielXMin;
+        float dz0 = puntoObjetivo.z - zProj0;
+        float distSq0 = dx0 * dx0 + dz0 * dz0;
+        float sMejor = RielZMax - zProj0;
+        float xMejor = RielXMin;
+        float zMejor = zProj0;
+        float distSqMejor = distSq0;
+
+        // Tramo 1 (Sur): Z = RielZMin (-55.0), X de -26.5 a 11.0
+        float xProj1 = Mathf.Clamp(puntoObjetivo.x, RielXMin, RielXMax);
+        float dx1 = puntoObjetivo.x - xProj1;
+        float dz1 = puntoObjetivo.z - RielZMin;
+        float distSq1 = dx1 * dx1 + dz1 * dz1;
+        if (distSq1 < distSqMejor)
+        {
+            distSqMejor = distSq1;
+            xMejor = xProj1;
+            zMejor = RielZMin;
+            sMejor = LongitudTramoOesteEste + (xProj1 - RielXMin);
+        }
+
+        // Tramo 2 (Este): X = RielXMax (+11.0), Z de -55.0 a -10.0
+        float zProj2 = Mathf.Clamp(puntoObjetivo.z, RielZMin, RielZMax);
+        float dx2 = puntoObjetivo.x - RielXMax;
+        float dz2 = puntoObjetivo.z - zProj2;
+        float distSq2 = dx2 * dx2 + dz2 * dz2;
+        if (distSq2 < distSqMejor)
+        {
+            distSqMejor = distSq2;
+            xMejor = RielXMax;
+            zMejor = zProj2;
+            sMejor = LongitudTramoOesteEste + LongitudTramoSurNorte + (zProj2 - RielZMin);
+        }
+
+        // Tramo 3 (Norte): Z = RielZMax (-10.0), X de +11.0 a -26.5
+        float xProj3 = Mathf.Clamp(puntoObjetivo.x, RielXMin, RielXMax);
+        float dx3 = puntoObjetivo.x - xProj3;
+        float dz3 = puntoObjetivo.z - RielZMax;
+        float distSq3 = dx3 * dx3 + dz3 * dz3;
+        if (distSq3 < distSqMejor)
+        {
+            xMejor = xProj3;
+            zMejor = RielZMax;
+            sMejor = LongitudTramoOesteEste + LongitudTramoSurNorte + LongitudTramoOesteEste + (RielXMax - xProj3);
+        }
+
+        parametroPerimetro = Mathf.Repeat(sMejor, PerimetroRielTotal);
+        return new Vector3(xMejor, RielAltitudNominal, zMejor);
+    }
+
+    public static float CalcularDeltaPerimetroCorto(float sActual, float sObjetivo)
+    {
+        float delta = Mathf.Repeat(sObjetivo - sActual, PerimetroRielTotal);
+        if (delta > PerimetroRielTotal * 0.5f)
+        {
+            delta -= PerimetroRielTotal;
+        }
+        return delta;
+    }
+
+    private static bool EsAMREnFlujoActivo(RobotAMR amr)
+    {
+        if (amr == null || !amr.gameObject.activeInHierarchy) return false;
+        RobotAMR.EstadoRobot est = amr.estadoActual;
+        return est == RobotAMR.EstadoRobot.En_Transito ||
+               est == RobotAMR.EstadoRobot.Extrayendo ||
+               est == RobotAMR.EstadoRobot.Transportando ||
+               est == RobotAMR.EstadoRobot.Entregando;
+    }
+
+    public bool ObtenerPuntoInteresOperativo(out Vector3 puntoInteres, bool forzarReevaluacion = false)
+    {
+        if (!forzarReevaluacion && Application.isPlaying && (Time.time - tiempoUltimaEvaluacionFlujo) < HisteresisObjetivoFlujoSeg)
+        {
+            puntoInteres = puntoInteresFlujoCache;
+            return tieneObjetivoFlujoActivo;
+        }
+
+        tiempoUltimaEvaluacionFlujo = Time.time;
+
+        RobotAMR amrFoco = null;
+        if (EsAMREnFlujoActivo(robotEjecutor)) amrFoco = robotEjecutor;
+        else if (EsAMREnFlujoActivo(robotAMR_01)) amrFoco = robotAMR_01;
+        else if (EsAMREnFlujoActivo(robotAMR_02)) amrFoco = robotAMR_02;
+        else if (EsAMREnFlujoActivo(robotAMR_03)) amrFoco = robotAMR_03;
+
+        if (amrFoco != null)
+        {
+            Vector3 foco;
+            Transform destino = amrFoco.DestinoActual;
+            if ((amrFoco.estadoActual == RobotAMR.EstadoRobot.En_Transito ||
+                 amrFoco.estadoActual == RobotAMR.EstadoRobot.Extrayendo) && destino != null)
+            {
+                foco = Vector3.Lerp(amrFoco.transform.position, destino.position, 0.55f);
+            }
+            else if (destino != null)
+            {
+                foco = Vector3.Lerp(amrFoco.transform.position, destino.position, 0.35f);
+            }
+            else
+            {
+                foco = amrFoco.transform.position;
+            }
+
+            tieneObjetivoFlujoActivo = true;
+            puntoInteresFlujoCache = foco;
+            ProyectarPuntoSobrePerimetroRiel(foco, out parametroRielObjetivoCache);
+        }
+        else
+        {
+            tieneObjetivoFlujoActivo = false;
+            enDesplazamientoAcompanamiento = false;
+        }
+
+        puntoInteres = puntoInteresFlujoCache;
+        return tieneObjetivoFlujoActivo;
+    }
+
+    public void ActualizarMovimientoRiel(float dt)
+    {
+        if (dt <= 0f) return;
+
+        if (!parametroRielInicializado)
+        {
+            ProyectarPuntoSobrePerimetroRiel(transform.position, out parametroRielActual);
+            parametroRielInicializado = true;
+        }
+
+        bool flujoActivo = ObtenerPuntoInteresOperativo(out Vector3 focoFlujo);
+        Vector3 posAnterior = transform.position;
+
+        if (flujoActivo)
+        {
+            float deltaS = CalcularDeltaPerimetroCorto(parametroRielActual, parametroRielObjetivoCache);
+            float absDelta = Mathf.Abs(deltaS);
+
+            if (!enDesplazamientoAcompanamiento && absDelta >= ZonaMuertaRielMetros)
+            {
+                enDesplazamientoAcompanamiento = true;
+            }
+            else if (enDesplazamientoAcompanamiento && absDelta <= 0.35f)
+            {
+                enDesplazamientoAcompanamiento = false;
+            }
+
+            if (enDesplazamientoAcompanamiento)
+            {
+                float paso = Mathf.Min(absDelta, velocidadVuelo * dt);
+                parametroRielActual = Mathf.Repeat(parametroRielActual + Mathf.Sign(deltaS) * paso, PerimetroRielTotal);
+            }
+        }
+        else
+        {
+            parametroRielActual = Mathf.Repeat(parametroRielActual + velocidadVuelo * dt, PerimetroRielTotal);
+        }
+
+        // Vuelo matemático determinista sobre riel limpio y acotado por AABB industrial (Zero-Physics)
+        Vector3 posRiel = AcotarPosicionAABB(EvaluarPosicionEnPerimetroRiel(parametroRielActual));
+        transform.position = posRiel;
+
+        if (parametroRielActual < LongitudTramoOesteEste) indiceWaypointActual = 1;
+        else if (parametroRielActual < LongitudTramoOesteEste + LongitudTramoSurNorte) indiceWaypointActual = 2;
+        else if (parametroRielActual < 2f * LongitudTramoOesteEste + LongitudTramoSurNorte) indiceWaypointActual = 3;
+        else indiceWaypointActual = 0;
+
+        Vector3 dirPlana = posRiel - posAnterior;
+        dirPlana.y = 0f;
+        if (dirPlana.sqrMagnitude > 0.00001f)
+        {
+            Quaternion rotacionObjetivo = Quaternion.LookRotation(dirPlana.normalized, Vector3.up);
+            transform.rotation = Quaternion.Slerp(transform.rotation, rotacionObjetivo, Mathf.Clamp01(dt * 3f));
+        }
+        else if (flujoActivo)
+        {
+            Vector3 haciaFoco = focoFlujo - posRiel;
+            haciaFoco.y = 0f;
+            if (haciaFoco.sqrMagnitude > 0.01f)
+            {
+                Quaternion rotacionObjetivo = Quaternion.LookRotation(haciaFoco.normalized, Vector3.up);
+                transform.rotation = Quaternion.Slerp(transform.rotation, rotacionObjetivo, Mathf.Clamp01(dt * 3f));
+            }
+        }
+    }
+
     void MoverPorWaypoints()
     {
-        if (waypoints == null || waypoints.Length == 0) return;
-
-        Transform destino = waypoints[indiceWaypointActual];
-        if (destino == null) return;
-
-        // Vuelo matemático determinista acotado por AABB industrial (Zero-Physics)
-        Vector3 siguientePos = Vector3.MoveTowards(transform.position, destino.position, velocidadVuelo * Time.deltaTime);
-        siguientePos.x = Mathf.Clamp(siguientePos.x, LimiteXMin, LimiteXMax);
-        siguientePos.y = Mathf.Clamp(siguientePos.y, AltitudMin, AltitudMax);
-        siguientePos.z = Mathf.Clamp(siguientePos.z, LimiteZMin, LimiteZMax);
-        transform.position = siguientePos;
-        
-        Vector3 direccion = (destino.position - transform.position).normalized;
-        if (direccion != Vector3.zero)
-        {
-            Quaternion rotacionObjetivo = Quaternion.LookRotation(direccion);
-            transform.rotation = Quaternion.Slerp(transform.rotation, rotacionObjetivo, Time.deltaTime * 3f);
-        }
-
-        if (Vector3.Distance(transform.position, destino.position) < 0.5f)
-        {
-            indiceWaypointActual = (indiceWaypointActual + 1) % waypoints.Length;
-        }
+        ActualizarMovimientoRiel(Time.deltaTime);
     }
 
     public void InyectarObstaculoPasilloISO()
@@ -2793,6 +3546,18 @@ public class RobotManagerEVE : MonoBehaviour
         }
 
         int cupo = Mathf.Max(0, Mathf.FloorToInt(capacidadTechoTotal) - palletsEnColaWMS);
+        if (inventarioEstanteriasActivo)
+        {
+            int stockLibre = StockDisponibleTotal;
+            if (stockLibre <= 0)
+            {
+                bloqueoAdmision = true;
+                motivoBloqueo = "Stock físico agotado en las estanterías operativas (0 pallets disponibles).";
+                return 0;
+            }
+            cupo = Mathf.Min(cupo, stockLibre);
+        }
+
         if (RelojSimuladorTurno.TurnoSuperoCierre || cupo <= 0)
         {
             bloqueoAdmision = true;
@@ -2821,9 +3586,19 @@ public class RobotManagerEVE : MonoBehaviour
 
     public static float CalcularFactorMasaCiclo(float pesoKg, bool modoDegradacion = false)
     {
+        float pesoAplicado = pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg;
         float cicloBase = CalcularTiempoCicloReferenciaSeg(Pedido.PesoReferenciaBaseKg);
-        float cicloActual = CalcularTiempoCicloReferenciaSeg(pesoKg);
+        float cicloActual = CalcularTiempoCicloReferenciaSeg(pesoAplicado);
         float factor = cicloActual > 0f ? Mathf.Min(1.0f, cicloBase / cicloActual) : 1.0f;
+
+        if (pesoAplicado > Pedido.PesoReferenciaBaseKg)
+        {
+            float factorRampaBase = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, Pedido.PesoReferenciaBaseKg);
+            float factorRampaActual = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, pesoAplicado);
+            float ratioRampa = factorRampaBase > 0f ? Mathf.Min(1.0f, factorRampaActual / factorRampaBase) : 1.0f;
+            factor *= Mathf.Lerp(1.0f, ratioRampa, 0.70f);
+        }
+
         if (modoDegradacion)
         {
             factor *= 0.50f;
@@ -2848,8 +3623,47 @@ public class RobotManagerEVE : MonoBehaviour
     {
         if (palletsCola <= 0) return 1.0f;
         int n = Mathf.Clamp(amrsActivos, 1, 2);
-        float capacidadNominal = TasaNominalPalletHora1AMR * n * Mathf.Max(0f, horasRestantes);
+        float ventanaMax = (n == 1) ? VentanaAutonomaBuffer1AMRHoras : VentanaAutonomaBuffer2AMRsHoras;
+        float horasEfectivas = Mathf.Min(Mathf.Max(0f, horasRestantes), ventanaMax);
+        float capacidadNominal = TasaNominalPalletHora1AMR * n * horasEfectivas;
         return capacidadNominal <= 0f ? 0f : Mathf.Min(1.0f, capacidadNominal / palletsCola);
+    }
+
+    public static string ConstruirMotivoCaidaEficienciaDual(
+        float peso1,
+        float soc1,
+        bool deg1,
+        float peso2,
+        float soc2,
+        bool deg2,
+        int palletsCola,
+        float horasRestantes)
+    {
+        List<string> causas = new List<string>(3);
+        float pesoMax = Mathf.Max(peso1, peso2);
+        if (pesoMax >= 1150f)
+        {
+            causas.Add($"sobrepeso de carga industrial ({pesoMax:F0} kg frente a base {Pedido.PesoReferenciaBaseKg:F0} kg, reduciendo tracción cargada y velocidad en rampa)");
+        }
+
+        float socMin = Mathf.Min(soc1, soc2);
+        if (deg1 || deg2 || socMin < 50f)
+        {
+            string detallePot = (deg1 || deg2) ? "con reducción de potencia activa (<20% SoC)" : "penalizando autonomía LiFePO4";
+            causas.Add($"nivel energético LiFePO4 en {socMin:F1}% SoC {detallePot}");
+        }
+
+        if (CalcularFactorHolguraTemporalSLA(palletsCola, horasRestantes, 2) < 0.85f)
+        {
+            causas.Add($"alta presión de cola acumulada ({palletsCola} pallets frente a {TasaNominalPalletHora1AMR * 2f:F0} pal/h combinados con 2 AMRs en {horasRestantes:F2}h restantes)");
+        }
+
+        if (causas.Count == 0)
+        {
+            causas.Add($"variación combinada de ciclo operativo (pesos {peso1:F0}/{peso2:F0} kg, SoC {soc1:F1}%/{soc2:F1}%, cola {palletsCola} pal)");
+        }
+
+        return string.Join("; ", causas);
     }
 
     public static float CalcularEficienciaUnitariaAMR(
@@ -2948,8 +3762,11 @@ public class RobotManagerEVE : MonoBehaviour
             {
                 AlertaEficienciaDualActiva = true;
                 string relojTexto = RelojSimuladorTurno.HoraActualFormateada;
+                string motivoExplicito = ConstruirMotivoCaidaEficienciaDual(
+                    peso1, soc1, deg1, peso2, soc2, deg2, palletsEnColaWMS, horasRestantes);
                 UltimoDiagnosticoEficienciaDual =
                     $"[EFICIENCIA DUAL BAJA — {relojTexto}] Promedio conjunto 2 AMRs: {EficienciaPromedioDual:F1}% (umbral < {UmbralEficienciaDualBuzon:F1}%).\n" +
+                    $"Motivo (<78%): {motivoExplicito}.\n" +
                     $"AMR-01: {EficienciaUnitariaAMR01:F1}% ({peso1:F0} kg | {soc1:F1}% SoC) | AMR-02: {EficienciaUnitariaAMR02:F1}% ({peso2:F0} kg | {soc2:F1}% SoC).\n" +
                     $"Cola activa: {palletsEnColaWMS} pal | Restan {RelojSimuladorTurno.FormatearDuracionHMS(horasRestantes)} hasta {RelojSimuladorTurno.HoraCierreTurnoTexto}.\n" +
                     "Acción: Operación continúa normalmente con la flota activa en piso manteniendo a AMR-03 en soporte/relevo.";
@@ -2958,7 +3775,7 @@ public class RobotManagerEVE : MonoBehaviour
                 {
                     alertaEficienciaDualReportadaEnEpisodio = true;
                     DashboardUI.Instance?.RegistrarFeedbackSupervisor(UltimoDiagnosticoEficienciaDual);
-                    DashboardUI.Instance?.RegistrarLog($"<color=#F59E0B>[EFICIENCIA DUAL]:</color> Promedio 2 AMRs en {EficienciaPromedioDual:F1}% (<{UmbralEficienciaDualBuzon:F0}%). Diagnóstico enviado al Buzón; operación continúa.");
+                    DashboardUI.Instance?.RegistrarLog($"<color=#F59E0B>[EFICIENCIA DUAL]:</color> Promedio 2 AMRs en {EficienciaPromedioDual:F1}% (<{UmbralEficienciaDualBuzon:F0}%). Motivo: {motivoExplicito}. Diagnóstico enviado al Buzón; operación continúa.");
                 }
             }
             else if (EficienciaPromedioDual >= UmbralEficienciaDualBuzon + 3.0f || palletsEnColaWMS == 0)
@@ -2974,6 +3791,299 @@ public class RobotManagerEVE : MonoBehaviour
             EficienciaPromedioDual = EficienciaUnitariaAMR01;
             AlertaEficienciaDualActiva = false;
             alertaEficienciaDualReportadaEnEpisodio = false;
+        }
+    }
+
+    private List<RegistroSlotInventario> ConstruirListaDisponiblesBalanceada(
+        IEnumerable<string> coordenadasPreferidas,
+        HashSet<string> excluidos)
+    {
+        List<RegistroSlotInventario> resultado = new List<RegistroSlotInventario>(inventarioSlotsBodega.Count);
+        HashSet<string> agregados = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Priorizar primero slots nombrados explícitos presentes en el manifiesto si están disponibles
+        if (coordenadasPreferidas != null)
+        {
+            foreach (string coord in coordenadasPreferidas)
+            {
+                if (string.IsNullOrWhiteSpace(coord)) continue;
+                if (excluidos != null && excluidos.Contains(coord)) continue;
+                if (inventarioSlotsBodega.TryGetValue(coord, out RegistroSlotInventario reg) &&
+                    reg != null &&
+                    reg.Estado == EstadoSlotInventario.Disponible &&
+                    agregados.Add(reg.Coordenada))
+                {
+                    resultado.Add(reg);
+                }
+            }
+        }
+
+        // 2. Reparto balanceado round-robin entre todas las estanterías operativas (E1 -> E2 -> E3 -> E4)
+        List<List<RegistroSlotInventario>> colasPorRack = new List<List<RegistroSlotInventario>>(ordenEstantesOperativos.Count);
+        int maxLongitud = 0;
+        for (int r = 0; r < ordenEstantesOperativos.Count; r++)
+        {
+            string idRack = ordenEstantesOperativos[r];
+            if (!slotsPorEstante.TryGetValue(idRack, out List<RegistroSlotInventario> listaRack)) continue;
+
+            List<RegistroSlotInventario> dispRack = new List<RegistroSlotInventario>(listaRack.Count);
+            for (int i = 0; i < listaRack.Count; i++)
+            {
+                RegistroSlotInventario reg = listaRack[i];
+                if (reg == null || reg.Estado != EstadoSlotInventario.Disponible) continue;
+                if (excluidos != null && excluidos.Contains(reg.Coordenada)) continue;
+                if (agregados.Contains(reg.Coordenada)) continue;
+                dispRack.Add(reg);
+            }
+            if (dispRack.Count > maxLongitud) maxLongitud = dispRack.Count;
+            colasPorRack.Add(dispRack);
+        }
+
+        for (int idx = 0; idx < maxLongitud; idx++)
+        {
+            for (int r = 0; r < colasPorRack.Count; r++)
+            {
+                if (idx < colasPorRack[r].Count)
+                {
+                    RegistroSlotInventario reg = colasPorRack[r][idx];
+                    if (agregados.Add(reg.Coordenada))
+                    {
+                        resultado.Add(reg);
+                    }
+                }
+            }
+        }
+
+        return resultado;
+    }
+
+    public bool ValidarYPrepararLoteContraInventario(
+        Manifiesto lote,
+        int nuevosPallets,
+        out List<Pedido> pedidosPreparados,
+        out List<RegistroSlotInventario> slotsAReservar,
+        out string motivoRechazo,
+        out string tituloPopupRechazo)
+    {
+        pedidosPreparados = null;
+        slotsAReservar = null;
+        motivoRechazo = string.Empty;
+        tituloPopupRechazo = string.Empty;
+
+        if (!inventarioEstanteriasActivo)
+        {
+            return true;
+        }
+
+        if (lote == null || nuevosPallets <= 0)
+        {
+            tituloPopupRechazo = "Manifiesto inválido";
+            motivoRechazo = "[RECHAZO INVENTARIO JSON]: El lote no contiene pallets válidos.";
+            return false;
+        }
+
+        string idLote = !string.IsNullOrEmpty(lote.id_lote) ? lote.id_lote : "LOTE-ERP";
+        int disponiblesTotales = StockDisponibleTotal;
+
+        // 1. Verificar existencia de todas las coordenadas/estanterías declaradas en el JSON
+        if (lote.pedidos != null)
+        {
+            for (int i = 0; i < lote.pedidos.Count; i++)
+            {
+                Pedido p = lote.pedidos[i];
+                if (p == null || string.IsNullOrWhiteSpace(p.coordenada_bodega)) continue;
+
+                bool existeSlot = inventarioSlotsBodega.ContainsKey(p.coordenada_bodega);
+                bool existeEstante = aliasEstantesOperativos.ContainsKey(p.coordenada_bodega);
+                if (!existeSlot && !existeEstante)
+                {
+                    tituloPopupRechazo = "Coordenada inexistente";
+                    motivoRechazo =
+                        $"[RECHAZO ATÓMICO JSON — COORDENADA INEXISTENTE] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
+                        $"La coordenada o estantería '{p.coordenada_bodega}' no existe en las {ordenEstantesOperativos.Count} estanterías operativas.\n" +
+                        $"Stock intacto: {disponiblesTotales}/{inventarioSlotsBodega.Count} pallets disponibles | 0 pedidos añadidos a la cola WMS.";
+                    return false;
+                }
+            }
+        }
+
+        // 2. Verificar suficiencia global de stock físico disponible (peso de referencia 1,000 kg)
+        if (nuevosPallets > disponiblesTotales)
+        {
+            float cargaRefT = (nuevosPallets * Pedido.PesoReferenciaBaseKg) / 1000f;
+            tituloPopupRechazo = "Stock insuficiente en bodega";
+            motivoRechazo =
+                $"[RECHAZO ATÓMICO JSON — STOCK INSUFICIENTE] Lote '{idLote}' (+{nuevosPallets} pal ≈ {cargaRefT:F1} t base {Pedido.PesoReferenciaBaseKg:F0} kg/pal) rechazado completamente.\n" +
+                $"Stock disponible actual: {disponiblesTotales} pallets en {ordenEstantesOperativos.Count} estanterías (Reservados/Tránsito: {StockReservadoOEnTransito} | Entregados: {StockEntregadoTotal}).\n" +
+                "Política Todo-o-Nada: 0 pedidos añadidos a la cola WMS y stock existente sin cambios.";
+            return false;
+        }
+
+        // 3. Simular asignación exacta de slots sin mutar el estado hasta superar todas las compuertas
+        pedidosPreparados = new List<Pedido>(nuevosPallets);
+        slotsAReservar = new List<RegistroSlotInventario>(nuevosPallets);
+        HashSet<string> elegidosEnLote = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool esManifiestoExplicito = lote.pedidos != null && lote.pedidos.Count >= nuevosPallets;
+
+        if (esManifiestoExplicito)
+        {
+            for (int i = 0; i < nuevosPallets; i++)
+            {
+                Pedido p = lote.pedidos[i];
+                RegistroSlotInventario regElegido = null;
+
+                if (p != null && !string.IsNullOrWhiteSpace(p.coordenada_bodega))
+                {
+                    if (inventarioSlotsBodega.TryGetValue(p.coordenada_bodega, out RegistroSlotInventario regExacto))
+                    {
+                        if (regExacto.Estado != EstadoSlotInventario.Disponible || elegidosEnLote.Contains(regExacto.Coordenada))
+                        {
+                            tituloPopupRechazo = "Stock agotado en coordenada";
+                            motivoRechazo =
+                                $"[RECHAZO ATÓMICO JSON — SLOT AGOTADO/DUPLICADO] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
+                                $"La coordenada '{p.coordenada_bodega}' (estantería {regExacto.IdEstante}) no tiene stock libre (estado: {regExacto.Estado}).\n" +
+                                "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
+                            pedidosPreparados = null;
+                            slotsAReservar = null;
+                            return false;
+                        }
+                        regElegido = regExacto;
+                    }
+                    else if (aliasEstantesOperativos.TryGetValue(p.coordenada_bodega, out string idEstanteSolicitado) &&
+                             slotsPorEstante.TryGetValue(idEstanteSolicitado, out List<RegistroSlotInventario> slotsEstante))
+                    {
+                        for (int s = 0; s < slotsEstante.Count; s++)
+                        {
+                            RegistroSlotInventario cand = slotsEstante[s];
+                            if (cand != null && cand.Estado == EstadoSlotInventario.Disponible && !elegidosEnLote.Contains(cand.Coordenada))
+                            {
+                                regElegido = cand;
+                                break;
+                            }
+                        }
+                        if (regElegido == null)
+                        {
+                            tituloPopupRechazo = "Stock agotado en estantería";
+                            motivoRechazo =
+                                $"[RECHAZO ATÓMICO JSON — ESTANTERÍA AGOTADA] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
+                                $"La estantería '{idEstanteSolicitado}' no tiene suficientes pallets disponibles para cubrir el lote completo.\n" +
+                                "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
+                            pedidosPreparados = null;
+                            slotsAReservar = null;
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    List<RegistroSlotInventario> disp = ConstruirListaDisponiblesBalanceada(null, elegidosEnLote);
+                    if (disp.Count > 0) regElegido = disp[0];
+                }
+
+                if (regElegido == null)
+                {
+                    tituloPopupRechazo = "Stock insuficiente en bodega";
+                    motivoRechazo = $"[RECHAZO ATÓMICO JSON — STOCK INSUFICIENTE] No fue posible asignar el pallet #{i + 1} del lote '{idLote}'. 0 pedidos añadidos.";
+                    pedidosPreparados = null;
+                    slotsAReservar = null;
+                    return false;
+                }
+
+                elegidosEnLote.Add(regElegido.Coordenada);
+                slotsAReservar.Add(regElegido);
+
+                float peso = (p != null && p.peso_kg > 0f)
+                    ? Mathf.Clamp(p.peso_kg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg)
+                    : Pedido.PesoReferenciaBaseKg;
+                string idPallet = (p != null && !string.IsNullOrEmpty(p.id_pallet))
+                    ? p.id_pallet
+                    : $"PAL-{8491 + indicePedidoActual + colaPedidosPendientesWMS.Count + i}";
+
+                pedidosPreparados.Add(new Pedido
+                {
+                    id_pallet = idPallet,
+                    nombre_producto = (p != null && !string.IsNullOrEmpty(p.nombre_producto)) ? p.nombre_producto : "Carga Industrial",
+                    codigo_sku = (p != null && !string.IsNullOrEmpty(p.codigo_sku)) ? p.codigo_sku : "SKU-STD",
+                    peso_kg = peso,
+                    coordenada_bodega = regElegido.Coordenada
+                });
+            }
+        }
+        else
+        {
+            // Lote por volumen con plantilla (ej. lote_30_pallets.json): distribuir entre todas las estanterías operativas
+            List<string> preferidas = new List<string>();
+            if (lote.pedidos != null)
+            {
+                for (int i = 0; i < lote.pedidos.Count; i++)
+                {
+                    if (lote.pedidos[i] != null && !string.IsNullOrWhiteSpace(lote.pedidos[i].coordenada_bodega))
+                    {
+                        preferidas.Add(lote.pedidos[i].coordenada_bodega);
+                    }
+                }
+            }
+
+            List<RegistroSlotInventario> disponiblesBalanceados = ConstruirListaDisponiblesBalanceada(preferidas, null);
+            if (disponiblesBalanceados.Count < nuevosPallets)
+            {
+                tituloPopupRechazo = "Stock insuficiente en bodega";
+                motivoRechazo =
+                    $"[RECHAZO ATÓMICO JSON — STOCK INSUFICIENTE] Lote '{idLote}' solicita {nuevosPallets} pallets, pero solo quedan {disponiblesBalanceados.Count} disponibles. 0 pedidos añadidos.";
+                pedidosPreparados = null;
+                slotsAReservar = null;
+                return false;
+            }
+
+            List<Pedido> plantillas = (lote.pedidos != null && lote.pedidos.Count > 0)
+                ? lote.pedidos
+                : plantillaPedidosFisicos;
+
+            for (int i = 0; i < nuevosPallets; i++)
+            {
+                RegistroSlotInventario reg = disponiblesBalanceados[i];
+                Pedido tpl = (plantillas != null && plantillas.Count > 0)
+                    ? plantillas[i % plantillas.Count]
+                    : null;
+
+                float peso = (tpl != null && tpl.peso_kg >= 1150f)
+                    ? Mathf.Clamp(tpl.peso_kg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg)
+                    : GenerarPesoIndustrialPedido(indicePedidoActual + colaPedidosPendientesWMS.Count + i, semillaVariacionPeso);
+
+                string idPallet = $"PAL-{8491 + indicePedidoActual + colaPedidosPendientesWMS.Count + i}";
+                slotsAReservar.Add(reg);
+                pedidosPreparados.Add(new Pedido
+                {
+                    id_pallet = idPallet,
+                    nombre_producto = (tpl != null && !string.IsNullOrEmpty(tpl.nombre_producto)) ? tpl.nombre_producto : "Carga Industrial",
+                    codigo_sku = (tpl != null && !string.IsNullOrEmpty(tpl.codigo_sku)) ? tpl.codigo_sku : "SKU-STD",
+                    peso_kg = peso,
+                    coordenada_bodega = reg.Coordenada
+                });
+            }
+        }
+
+        return true;
+    }
+
+    private void ConfirmarReservaAtomicaLote(List<Pedido> pedidosPreparados, List<RegistroSlotInventario> slotsAReservar)
+    {
+        if (pedidosPreparados == null || slotsAReservar == null) return;
+        int n = Mathf.Min(pedidosPreparados.Count, slotsAReservar.Count);
+        for (int i = 0; i < n; i++)
+        {
+            RegistroSlotInventario reg = slotsAReservar[i];
+            Pedido ped = pedidosPreparados[i];
+            if (reg != null)
+            {
+                reg.Estado = EstadoSlotInventario.ReservadoEnCola;
+                reg.IdPalletAsignado = ped != null ? ped.id_pallet : string.Empty;
+            }
+            if (ped != null)
+            {
+                colaPedidosPendientesWMS.Add(ped);
+            }
         }
     }
 
@@ -3021,6 +4131,31 @@ public class RobotManagerEVE : MonoBehaviour
             bloqueoSoporte,
             motivoBloqueoAdmision);
 
+        // Validación atómica de inventario físico (coordenadas + stock disponible) antes de admitir el lote
+        List<Pedido> pedidosPreparados = null;
+        List<RegistroSlotInventario> slotsAReservar = null;
+        if (eval.Decision != DecisionAdmisionSLA.Invalido &&
+            !ValidarYPrepararLoteContraInventario(
+                nuevoLote,
+                nuevosPallets,
+                out pedidosPreparados,
+                out slotsAReservar,
+                out string motivoRechazoInventario,
+                out string tituloPopupInventario))
+        {
+            eval.Decision = DecisionAdmisionSLA.Rechazado;
+            eval.CupoDisponibleActual = Mathf.Min(eval.CupoDisponibleActual, StockDisponibleTotal);
+            eval.FeedbackTecnico = motivoRechazoInventario;
+            UltimaEvaluacionSLA = eval;
+
+            GestorAudioSCADA.Instance?.ReproducirBloqueoIngestaJSON();
+            DashboardUI.Instance?.RegistrarLog($"<color=#EF4444>[INGESTA RECHAZADA — INVENTARIO]:</color> {tituloPopupInventario} (Lote +{nuevosPallets} pal | Stock libre: {StockDisponibleTotal}). Detalle en Buzón.");
+            DashboardUI.Instance?.RegistrarFeedbackSupervisor(motivoRechazoInventario);
+            DashboardUI.Instance?.MostrarPopUpRechazo($"{tituloPopupInventario}\nStock libre: {StockDisponibleTotal} pal | Solicitados: {nuevosPallets} pal\nDetalle enviado al Buzón del Supervisor.");
+            NotificarCambioEstadoAdmisionJSON();
+            return;
+        }
+
         float pesoEval = CalcularPesoEvaluacionLote(nuevoLote);
         float soc1 = robotAMR_01 != null ? robotAMR_01.bateriaActual : 80.0f;
         RobotAMR.EstadoRobot est1 = robotAMR_01 != null ? robotAMR_01.estadoActual : RobotAMR.EstadoRobot.Inactivo;
@@ -3043,17 +4178,22 @@ public class RobotManagerEVE : MonoBehaviour
 
         if (eval.Decision == DecisionAdmisionSLA.Aprobado1AMR)
         {
+            ConfirmarReservaAtomicaLote(pedidosPreparados, slotsAReservar);
+            List<Pedido> pedidosTabla = (pedidosPreparados != null && pedidosPreparados.Count > 0)
+                ? pedidosPreparados
+                : plantillaPedidosFisicos;
+
             palletsEnColaWMS = eval.ProyeccionCola;
             manifiestoActual = new Manifiesto
             {
                 id_lote = nuevoLote.id_lote,
                 total_pallets = palletsEnColaWMS,
                 peso_total_kg = palletsEnColaWMS * Pedido.PesoReferenciaBaseKg,
-                pedidos = new List<Pedido>(plantillaPedidosFisicos)
+                pedidos = new List<Pedido>(pedidosTabla)
             };
 
-            RegistrarCoordenadasBodega(plantillaPedidosFisicos);
-            FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.AgregarLoteAManifiesto(plantillaPedidosFisicos, nuevosPallets, palletsEnColaWMS);
+            RegistrarCoordenadasBodega(pedidosTabla);
+            FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.AgregarLoteAManifiesto(pedidosTabla, nuevosPallets, palletsEnColaWMS);
 
             if (!flotaEscaladaDual)
             {
@@ -3081,6 +4221,11 @@ public class RobotManagerEVE : MonoBehaviour
         }
         else if (eval.Decision == DecisionAdmisionSLA.EscaladoDual2AMRs)
         {
+            ConfirmarReservaAtomicaLote(pedidosPreparados, slotsAReservar);
+            List<Pedido> pedidosTabla = (pedidosPreparados != null && pedidosPreparados.Count > 0)
+                ? pedidosPreparados
+                : plantillaPedidosFisicos;
+
             palletsEnColaWMS = eval.ProyeccionCola;
             flotaEscaladaDual = true;
             manifiestoActual = new Manifiesto
@@ -3088,11 +4233,11 @@ public class RobotManagerEVE : MonoBehaviour
                 id_lote = nuevoLote.id_lote,
                 total_pallets = palletsEnColaWMS,
                 peso_total_kg = palletsEnColaWMS * Pedido.PesoReferenciaBaseKg,
-                pedidos = new List<Pedido>(plantillaPedidosFisicos)
+                pedidos = new List<Pedido>(pedidosTabla)
             };
 
-            RegistrarCoordenadasBodega(plantillaPedidosFisicos);
-            FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.AgregarLoteAManifiesto(plantillaPedidosFisicos, nuevosPallets, palletsEnColaWMS);
+            RegistrarCoordenadasBodega(pedidosTabla);
+            FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.AgregarLoteAManifiesto(pedidosTabla, nuevosPallets, palletsEnColaWMS);
 
             DashboardUI.Instance?.ConfigurarReservaAMR02(false);
             DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(tieneSoporteDedicado, "<color=#38BDF8>SOPORTE / RELEVO 24/7 (80% SoC)</color>");
@@ -3150,8 +4295,15 @@ public class RobotManagerEVE : MonoBehaviour
         {
             if (pedido != null && !string.IsNullOrEmpty(pedido.coordenada_bodega) && !directorioBodega.ContainsKey(pedido.coordenada_bodega))
             {
-                GameObject destino = GameObject.Find(pedido.coordenada_bodega);
-                if (destino != null) directorioBodega.Add(pedido.coordenada_bodega, destino.transform);
+                if (inventarioSlotsBodega.TryGetValue(pedido.coordenada_bodega, out RegistroSlotInventario reg) && reg != null && reg.SlotTransform != null)
+                {
+                    directorioBodega[pedido.coordenada_bodega] = reg.SlotTransform;
+                }
+                else
+                {
+                    GameObject destino = GameObject.Find(pedido.coordenada_bodega);
+                    if (destino != null) directorioBodega.Add(pedido.coordenada_bodega, destino.transform);
+                }
             }
         }
     }

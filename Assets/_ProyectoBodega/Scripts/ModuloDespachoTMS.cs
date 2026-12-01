@@ -60,6 +60,7 @@ public class ModuloDespachoTMS : MonoBehaviour
     private bool alertaTodosMuellesCerradosBuzonActiva = false;
     public event System.Action<int, bool, string> OnEstadoClausuraMuelleCambiado;
     public event System.Action OnMuellesDisponiblesNuevamente;
+    public event System.Action<Pedido, int, int> OnEstibaConfirmadaEnCamion;
 
     [System.Serializable]
     public struct RegistroEstibaTurno
@@ -844,6 +845,15 @@ public class ModuloDespachoTMS : MonoBehaviour
         Debug.Log(logMatriz);
         GestorAudioSCADA.Instance?.ReproducirConfirmacionEntrega();
 
+        if (OnEstibaConfirmadaEnCamion != null)
+        {
+            OnEstibaConfirmadaEnCamion.Invoke(pedido, numeroCamion, slotRegistrado);
+        }
+        else
+        {
+            RobotManagerEVE.Instance?.ConfirmarDescuentoSlotEntregado(pedido);
+        }
+
         bool llenoPorSlots = estibasActuales >= CapacidadMaximaPalletsCamion;
         bool llenoPorTopePeso = !TieneReservasEnTransito(numeroCamion) &&
                                 (pesoAcumulado + Pedido.PesoMinimoIndustrialKg > CapacidadMaximaCamionKg);
@@ -1104,7 +1114,7 @@ public class ModuloDespachoTMS : MonoBehaviour
             RobotAMR amr = flota[i];
             if (amr == null || !amr.gameObject.activeInHierarchy) continue;
 
-            if (amr.transform.position.z > -2.0f && Mathf.Abs(amr.transform.position.x - xMuelle) < 4.5f)
+            if (amr.transform.position.z > RobotAMR.ZPieRampaCamion && Mathf.Abs(amr.transform.position.x - xMuelle) < 4.5f)
             {
                 return true;
             }

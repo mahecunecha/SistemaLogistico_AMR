@@ -4,7 +4,8 @@
     "references": [
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner",
-        "ProyectoBodega.Runtime"
+        "ProyectoBodega.Runtime",
+        "Unity.Cinemachine"
     ],
     "includePlatforms": [
         "Editor"

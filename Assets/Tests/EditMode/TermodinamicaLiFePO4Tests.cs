@@ -42,7 +42,7 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void EvaluarViabilidadLiFePO4_Frontera850KgVs920Kg_DiferenciaViableDeInviable()
         {
-            const float bateriaInicial = 21.6f;
+            const float bateriaInicial = 20.47f;
             const float distanciaIda = 100f;
             const float distanciaVuelta = 100f;
 
@@ -65,11 +65,11 @@ namespace ProyectoBodega.Tests.EditMode
                 out float restante920);
 
             Assert.IsTrue(viable850, "Carga nominal 850 kg debe resultar viable en la frontera.");
-            Assert.AreEqual(20.03695f, restante850, 1e-3f);
+            Assert.AreEqual(20.02364f, restante850, 1e-3f);
             Assert.GreaterOrEqual(restante850, RobotAMR.UmbralSeguridadLiFePO4);
 
             Assert.IsFalse(viable920, "Carga crítica 920 kg debe violar el umbral de seguridad 20.0%.");
-            Assert.AreEqual(19.92264f, restante920, 1e-3f);
+            Assert.AreEqual(19.99247f, restante920, 1e-3f);
             Assert.Less(restante920, RobotAMR.UmbralSeguridadLiFePO4);
         }
 
@@ -79,8 +79,8 @@ namespace ProyectoBodega.Tests.EditMode
             float gastoVacio = RobotAMR.CalcularConsumoTramo(100f, 850f, amr.coeficienteVacio, amr.coeficienteCarga, false);
             float gastoCargado920 = RobotAMR.CalcularConsumoTramo(100f, 920f, amr.coeficienteVacio, amr.coeficienteCarga, true, 1.15f);
 
-            Assert.AreEqual(0.175f, gastoVacio, 1e-5f);
-            Assert.AreEqual(1.50236f, gastoCargado920, 1e-5f);
+            Assert.AreEqual(0.050f, gastoVacio, 1e-5f);
+            Assert.AreEqual(0.198637f, gastoCargado920, 1e-5f);
         }
 
         [Test]
@@ -409,12 +409,73 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.AreEqual(60.0f, RobotAMR.ConvertirPorcentajeSoCAWh(1.0f), 1e-4f);
 
             float gastoWhCargado920 = RobotAMR.CalcularConsumoTramoWh(100f, 920f, amr.coeficienteVacio, amr.coeficienteCarga, true, 1.15f);
-            Assert.AreEqual(90.1416f, gastoWhCargado920, 1e-3f);
+            Assert.AreEqual(11.91823f, gastoWhCargado920, 1e-3f);
 
             // Elevación nominal 3.0 kW en pedido base 1,000 kg durante 12 s = 10 Wh = 0.166667% SoC
             float elevacionWh = RobotAMR.CalcularConsumoElevacionWh(12.0f, 1000f);
             Assert.AreEqual(10.0f, elevacionWh, 1e-3f);
             Assert.AreEqual(10.0f / 60.0f, RobotAMR.CalcularConsumoElevacionPct(12.0f, 1000f), 1e-5f);
+        }
+
+        [Test]
+        public void AutonomiaVentanaUtil80A20_Rango7A8HorasYMonotonicidadPorPeso()
+        {
+            float horas850 = RobotAMR.EstimarAutonomiaVentanaUtilHoras(
+                850f, 95f, amr.coeficienteVacio, amr.coeficienteCarga, amr.consumoIdle);
+            float horas1000 = RobotAMR.EstimarAutonomiaVentanaUtilHoras(
+                1000f, 95f, amr.coeficienteVacio, amr.coeficienteCarga, amr.consumoIdle);
+            float horas1250 = RobotAMR.EstimarAutonomiaVentanaUtilHoras(
+                1250f, 95f, amr.coeficienteVacio, amr.coeficienteCarga, amr.consumoIdle);
+
+            Assert.GreaterOrEqual(horas1000, 7.0f);
+            Assert.LessOrEqual(horas1000, 8.0f);
+            Assert.Greater(horas850, horas1000);
+            Assert.Greater(horas1000, horas1250);
+
+            float grav850 = RobotAMR.CalcularConsumoAscensoGravitacionalWh(RobotAMR.DesnivelRampaCamionM, 850f);
+            float grav1000 = RobotAMR.CalcularConsumoAscensoGravitacionalWh(RobotAMR.DesnivelRampaCamionM, 1000f);
+            float grav1250 = RobotAMR.CalcularConsumoAscensoGravitacionalWh(RobotAMR.DesnivelRampaCamionM, 1250f);
+            Assert.Greater(grav1000, grav850);
+            Assert.Greater(grav1250, grav1000);
+
+            // Drenaje en espera/reposo (consumoIdle) debe ser estrictamente menor que la rodadura cargada
+            float potenciaIdleW = RobotAMR.ConvertirPorcentajeSoCAWh(amr.consumoIdle) * 3600f;
+            float velBase1000 = amr.ObtenerVelocidadTransporteParaPeso(1000f);
+            float potenciaCargaW = RobotAMR.CalcularConsumoTramoWh(velBase1000, 1000f, amr.coeficienteVacio, amr.coeficienteCarga, true, 1.0f) * 3600f;
+            Assert.Less(potenciaIdleW, potenciaCargaW);
+        }
+
+        [Test]
+        public void BotonesSimulacionBateria_NoAvanzanRelojNiDisparanSaltosTemporales()
+        {
+            RelojSimuladorTurno.ReiniciarRelojTurno(2.5f);
+            double segundosAntes = RelojSimuladorTurno.SegundosTranscurridos;
+
+            GameObject goEve = CrearObjetoTemporal("Test_EVE_SimBateria");
+            RobotManagerEVE eve = goEve.AddComponent<RobotManagerEVE>();
+            eve.turnoIniciado = true;
+
+            amr.transform.position = new Vector3(5f, 0.25886f, -25f);
+            amr.bateriaActual = 80f;
+            amr.estadoActual = RobotAMR.EstadoRobot.En_Transito;
+            eve.robotAMR_01 = amr;
+            eve.robotEjecutor = amr;
+
+            eve.SimularAlertaBateria20();
+            Assert.AreEqual(20.8f, amr.bateriaActual, 1e-3f);
+            Assert.AreEqual(segundosAntes, RelojSimuladorTurno.SegundosTranscurridos, 1e-6);
+
+            amr.estadoActual = RobotAMR.EstadoRobot.En_Transito;
+            eve.SimularAlertaCritica6();
+            Assert.LessOrEqual(amr.bateriaActual, 5.4f);
+            Assert.AreEqual(segundosAntes, RelojSimuladorTurno.SegundosTranscurridos, 1e-6);
+
+            amr.estadoActual = RobotAMR.EstadoRobot.En_Transito;
+            eve.SimularColapsoBateria3();
+            Assert.LessOrEqual(amr.bateriaActual, RobotAMR.UmbralApagadoInminente3);
+            Assert.AreEqual(segundosAntes, RelojSimuladorTurno.SegundosTranscurridos, 1e-6);
+
+            RelojSimuladorTurno.ReiniciarRelojTurno(0.0f);
         }
 
         [Test]
