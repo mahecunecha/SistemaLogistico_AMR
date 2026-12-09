@@ -1,0 +1,63 @@
+{
+    "id_lote": "LOTE-ERP-060-PESADO-78",
+    "total_pallets": 60,
+    "peso_total_kg": 75000,
+    "pedidos": [
+        {
+            "id_pallet": "PAL-PES-E1",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E1-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E2",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E3",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E3-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E4",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E4-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E5",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E5-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E6",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E6-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E7",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E7-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PES-E8",
+            "nombre_producto": "CEspecial Oktoberfest Barril 50L (Pesado 1250kg)",
+            "codigo_sku": "OKT-BAR-50L",
+            "peso_kg": 1250,
+            "coordenada_bodega": "E8-P1-C1-F1"
+        }
+    ]
+}

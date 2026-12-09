@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Unity.Cinemachine;
 
 public class DirectorCinematico : MonoBehaviour
@@ -17,6 +18,8 @@ public class DirectorCinematico : MonoBehaviour
     public CinemachineCamera vcam2_EVE;
     public CinemachineCamera vcam3_AMR_Hombro;
     public CinemachineCamera vcam4_Emergencia;
+    public CinemachineCamera vcam5_EVE_Inferior;
+    public Transform focoOjosEVE;
 
     [Header("Cinemática de Apertura (Establishing Shot)")]
     public CanvasGroup canvasGroupMenu;
@@ -33,6 +36,7 @@ public class DirectorCinematico : MonoBehaviour
         AutoDirectorWMS,
         GeneralPlanta,
         EveOrquestador,
+        EveInferior,
         AMR01,
         AMR02,
         AMR03,
@@ -54,6 +58,8 @@ public class DirectorCinematico : MonoBehaviour
     private CinemachineRotationComposer composerVCam3;
     private CinemachineFollow followVCam4;
     private CinemachineRotationComposer composerVCam4;
+    private CinemachineFollow followVCam5;
+    private CinemachineRotationComposer composerVCam5;
 
     private void Awake()
     {
@@ -63,6 +69,14 @@ public class DirectorCinematico : MonoBehaviour
             return;
         }
         Instance = this;
+
+        AsegurarEntornoIluminacionEscena();
+        if (!omitirIntroEnDebug && vcam0_Intro != null && canvasGroupMenu != null)
+        {
+            canvasGroupMenu.alpha = 0f;
+            canvasGroupMenu.interactable = false;
+            canvasGroupMenu.blocksRaycasts = false;
+        }
     }
 
     private void Start()
@@ -77,6 +91,7 @@ public class DirectorCinematico : MonoBehaviour
 
         SuscribirFlota(true);
         ConfigurarCamaraTerceraPersonaEVE();
+        ConfigurarCamaraInferiorEVE();
         StartCoroutine(SecuenciaIntroCinematica());
     }
 
@@ -122,6 +137,38 @@ public class DirectorCinematico : MonoBehaviour
         }
     }
 
+    public void ConfigurarCamaraInferiorEVE()
+    {
+        if (vcam5_EVE_Inferior == null) return;
+        if (managerEVE == null || !managerEVE.gameObject.activeInHierarchy) managerEVE = ResolverRobotManagerEVE();
+
+        CameraTarget target = vcam5_EVE_Inferior.Target;
+        if (managerEVE != null) target.TrackingTarget = managerEVE.transform;
+        if (focoOjosEVE != null)
+        {
+            target.CustomLookAtTarget = true;
+            target.LookAtTarget = focoOjosEVE;
+        }
+        vcam5_EVE_Inferior.Target = target;
+        vcam5_EVE_Inferior.Lens.FieldOfView = 60f;
+        vcam5_EVE_Inferior.Lens.NearClipPlane = 0.15f;
+
+        if (followVCam5 == null) followVCam5 = vcam5_EVE_Inferior.GetComponent<CinemachineFollow>();
+        if (composerVCam5 == null) composerVCam5 = vcam5_EVE_Inferior.GetComponent<CinemachineRotationComposer>();
+
+        if (followVCam5 != null)
+        {
+            followVCam5.TrackerSettings.BindingMode = Unity.Cinemachine.TargetTracking.BindingMode.LockToTargetWithWorldUp;
+            followVCam5.FollowOffset = new Vector3(0.0f, -0.38f, 0.20f);
+        }
+
+        if (composerVCam5 != null)
+        {
+            composerVCam5.Damping = new Vector2(0.65f, 0.65f);
+            composerVCam5.TargetOffset = Vector3.zero;
+        }
+    }
+
     private IEnumerator SecuenciaIntroCinematica()
     {
         if (vcam0_Intro == null || omitirIntroEnDebug)
@@ -147,6 +194,9 @@ public class DirectorCinematico : MonoBehaviour
 
         DesactivarPrioridades();
         vcam0_Intro.Priority = 20;
+
+        yield return null;
+        AsegurarEntornoIluminacionEscena();
 
         Vector3 posEVE = managerEVE != null ? managerEVE.transform.position : new Vector3(-24.0f, 9.5f, -10.0f);
         const float yOffsetOrbita = 0.8f;
@@ -396,7 +446,7 @@ public class DirectorCinematico : MonoBehaviour
         SuscribirFlota(false);
     }
 
-    private void SuscribirFlota(bool suscribir)
+    public void SuscribirFlota(bool suscribir)
     {
         if (managerEVE == null || !managerEVE.gameObject.activeInHierarchy) managerEVE = ResolverRobotManagerEVE();
 
@@ -613,7 +663,7 @@ public class DirectorCinematico : MonoBehaviour
         Debug.Log("<color=orange>Director:</color> Transición a VCam2 (EVE).");
     }
 
-    private void EvaluarEstadoAMR(RobotAMR amrEmisor, RobotAMR.EstadoRobot estado)
+    public void EvaluarEstadoAMR(RobotAMR amrEmisor, RobotAMR.EstadoRobot estado)
     {
         if (estado == RobotAMR.EstadoRobot.Apagado ||
             estado == RobotAMR.EstadoRobot.Interrumpido ||
@@ -761,8 +811,9 @@ public class DirectorCinematico : MonoBehaviour
         int pCam1 = vcam1_Menu != null ? vcam1_Menu.Priority.Value : int.MinValue;
         int pCam2 = vcam2_EVE != null ? vcam2_EVE.Priority.Value : int.MinValue;
         int pCam0 = vcam0_Intro != null ? vcam0_Intro.Priority.Value : int.MinValue;
+        int pCam5 = vcam5_EVE_Inferior != null ? vcam5_EVE_Inferior.Priority.Value : int.MinValue;
 
-        if (pCam3 >= 10 && pCam3 >= pCam1 && pCam3 >= pCam2 && pCam3 >= pCam0)
+        if (pCam3 >= 10 && pCam3 >= pCam1 && pCam3 >= pCam2 && pCam3 >= pCam0 && pCam3 >= pCam5)
         {
             return vcam3_AMR_Hombro.Target.TrackingTarget.GetComponent<RobotAMR>();
         }
@@ -775,6 +826,7 @@ public class DirectorCinematico : MonoBehaviour
         {
             case ModoVistaCamara.GeneralPlanta: return "General [Planta]";
             case ModoVistaCamara.EveOrquestador: return "EVE [Orquestador]";
+            case ModoVistaCamara.EveInferior: return "EVE [Ojos / Inferior]";
             case ModoVistaCamara.AMR01: return "AMR-01 [Principal]";
             case ModoVistaCamara.AMR02: return "AMR-02 [Soporte]";
             case ModoVistaCamara.AMR03: return "AMR-03 [Reserva 24/7]";
@@ -855,6 +907,22 @@ public class DirectorCinematico : MonoBehaviour
         DashboardUI.Instance?.RegistrarLog("<color=#38BDF8>[CÁMARA]:</color> Vista manual EVE [Orquestador].");
     }
 
+    public void SeleccionarVistaEVEInferior()
+    {
+        modoCamaraManual = true;
+        vistaActual = ModoVistaCamara.EveInferior;
+        focoIncidenteActivo = false;
+        amrEnfocadoVCam3 = null;
+        DesactivarPrioridades();
+        if (vcam5_EVE_Inferior != null)
+        {
+            ConfigurarCamaraInferiorEVE();
+            vcam5_EVE_Inferior.Priority = 20;
+        }
+        ActualizarFocoOjosEVE(1f);
+        DashboardUI.Instance?.RegistrarLog("<color=#38BDF8>[CÁMARA]:</color> Vista manual EVE [Ojos / Inferior].");
+    }
+
     public void SeleccionarVistaAMR(int indiceUnidad)
     {
         RobotAMR objetivo = ObtenerAMRPorIndice(indiceUnidad);
@@ -917,6 +985,9 @@ public class DirectorCinematico : MonoBehaviour
             case ModoVistaCamara.EveOrquestador:
                 SeleccionarVistaEVE();
                 break;
+            case ModoVistaCamara.EveInferior:
+                SeleccionarVistaEVEInferior();
+                break;
             case ModoVistaCamara.AMR01:
                 SeleccionarVistaAMR(1);
                 break;
@@ -952,7 +1023,7 @@ public class DirectorCinematico : MonoBehaviour
 
     public void AlternarCamaraManual()
     {
-        indiceCamaraSCADA = (indiceCamaraSCADA + 1) % 6;
+        indiceCamaraSCADA = (indiceCamaraSCADA + 1) % 7;
         switch (indiceCamaraSCADA)
         {
             case 0: SeleccionarModoAuto(); break;
@@ -961,6 +1032,7 @@ public class DirectorCinematico : MonoBehaviour
             case 3: SeleccionarVistaAMR(2); break;
             case 4: SeleccionarVistaAMR(3); break;
             case 5: SeleccionarVistaEVE(); break;
+            case 6: SeleccionarVistaEVEInferior(); break;
         }
     }
 
@@ -982,9 +1054,14 @@ public class DirectorCinematico : MonoBehaviour
     {
         float dt = Time.unscaledDeltaTime * 3.5f;
 
-        if (vcam2_EVE != null)
+        if (vcam2_EVE != null && (vcam2_EVE.Target.TrackingTarget == null || followVCam2 == null || composerVCam2 == null))
         {
             ConfigurarCamaraTerceraPersonaEVE();
+        }
+
+        if (vcam5_EVE_Inferior != null && vcam5_EVE_Inferior.Priority.Value > 0)
+        {
+            ActualizarFocoOjosEVE(Mathf.Clamp01(dt));
         }
 
         if (vcam3_AMR_Hombro != null)
@@ -1035,6 +1112,69 @@ public class DirectorCinematico : MonoBehaviour
         }
     }
 
+    public void ActualizarFocoOjosEVE(float factorLerp)
+    {
+        if (focoOjosEVE == null) return;
+        if (managerEVE == null || !managerEVE.gameObject.activeInHierarchy) managerEVE = ResolverRobotManagerEVE();
+        if (managerEVE == null) return;
+
+        Vector3 focoObj;
+        if (managerEVE.ObtenerPuntoInteresOperativo(out focoObj))
+        {
+            focoObj.y = Mathf.Clamp(focoObj.y, 0.8f, 3.5f);
+        }
+        else
+        {
+            Vector3 posEve = managerEVE.transform.position;
+            Vector3 fwdPlana = managerEVE.transform.forward;
+            fwdPlana.y = 0f;
+            fwdPlana = fwdPlana.sqrMagnitude > 0.001f ? fwdPlana.normalized : Vector3.back;
+            focoObj = new Vector3(posEve.x + fwdPlana.x * 8.0f, 1.5f, posEve.z + fwdPlana.z * 8.0f);
+        }
+
+        focoOjosEVE.position = Vector3.Lerp(focoOjosEVE.position, focoObj, Mathf.Clamp01(factorLerp));
+    }
+
+    private void AsegurarEntornoIluminacionEscena()
+    {
+        Light sol = RenderSettings.sun;
+        if (sol == null)
+        {
+            Light[] luces = FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            for (int i = 0; i < luces.Length; i++)
+            {
+                if (luces[i] != null && luces[i].type == LightType.Directional)
+                {
+                    sol = luces[i];
+                    break;
+                }
+            }
+        }
+
+        if (sol != null)
+        {
+            sol.enabled = true;
+            RenderSettings.sun = sol;
+            if (sol.intensity < 0.8f)
+            {
+                sol.intensity = 1.15f;
+            }
+        }
+
+        RenderSettings.ambientIntensity = Mathf.Max(RenderSettings.ambientIntensity, 1.0f);
+        RenderSettings.reflectionIntensity = Mathf.Max(RenderSettings.reflectionIntensity, 0.85f);
+
+        if (RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox == null)
+        {
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.42f, 0.48f, 0.58f, 1.0f);
+            RenderSettings.ambientEquatorColor = new Color(0.32f, 0.36f, 0.43f, 1.0f);
+            RenderSettings.ambientGroundColor = new Color(0.20f, 0.23f, 0.28f, 1.0f);
+        }
+
+        DynamicGI.UpdateEnvironment();
+    }
+
     private void DesactivarPrioridades()
     {
         if (vcam0_Intro != null) vcam0_Intro.Priority = 0;
@@ -1042,5 +1182,6 @@ public class DirectorCinematico : MonoBehaviour
         if (vcam2_EVE != null) vcam2_EVE.Priority = 0;
         if (vcam3_AMR_Hombro != null) vcam3_AMR_Hombro.Priority = 0;
         if (vcam4_Emergencia != null) vcam4_Emergencia.Priority = 0;
+        if (vcam5_EVE_Inferior != null) vcam5_EVE_Inferior.Priority = 0;
     }
 }

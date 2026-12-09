@@ -207,7 +207,18 @@ public class TelemetriaAMR : MonoBehaviour
 
         if (estado == RobotAMR.EstadoRobot.Inactivo)
         {
-            txtEstado.text = $"{id} • <color=#94A3B8>RESERVA</color>";
+            if (robot != null && robot.RetornandoABanca)
+            {
+                txtEstado.text = $"{id} • <color=#A855F7>RETORNO BANCA</color>";
+            }
+            else if (robot != null && robot.EnReservaBanca)
+            {
+                txtEstado.text = $"{id} • <color=#A855F7>EN BANCA</color>";
+            }
+            else
+            {
+                txtEstado.text = $"{id} • <color=#94A3B8>RESERVA</color>";
+            }
             return;
         }
 

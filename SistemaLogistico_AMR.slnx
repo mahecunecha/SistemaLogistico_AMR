@@ -13,6 +13,7 @@
   <Project Path="Unity.Recorder.Editor.csproj" />
   <Project Path="Unity.Searcher.Editor.csproj" />
   <Project Path="Unity.Burst.csproj" />
+  <Project Path="ProyectoBodega.ArmadoBodega.Runtime.csproj" />
   <Project Path="Unity.AI.Navigation.Editor.csproj" />
   <Project Path="Unity.VisualStudio.Editor.csproj" />
   <Project Path="ProyectoBodega.Runtime.csproj" />
@@ -27,9 +28,9 @@
   <Project Path="Unity.Sysroot.Linux_x86_64.csproj" />
   <Project Path="Unity.AI.Navigation.Updater.csproj" />
   <Project Path="Unity.Settings.Editor.csproj" />
+  <Project Path="ProyectoBodega.Tests.EditMode.csproj" />
   <Project Path="Unity.InputSystem.DocCodeSamples.csproj" />
   <Project Path="Unity.Recorder.csproj" />
-  <Project Path="ProyectoBodega.Tests.EditMode.csproj" />
   <Project Path="Unity.InputSystem.ForUI.csproj" />
   <Project Path="ProyectoBodega.Editor.csproj" />
   <Project Path="Unity.Mathematics.Editor.csproj" />

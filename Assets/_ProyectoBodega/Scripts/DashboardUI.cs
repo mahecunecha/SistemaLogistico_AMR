@@ -51,6 +51,17 @@ public class DashboardUI : MonoBehaviour
     public SlotTelemetriaAMR telemetriaAMR03;
     private bool amr03Habilitado = true;
     private bool modoReservaAMR02 = false;
+    private bool modoBancaAMR01 = false;
+    private bool modoBancaAMR02 = false;
+    private bool modoBancaAMR03 = false;
+    private TextMeshProUGUI txtPredictibilidadSLANBA;
+    private TextMeshProUGUI lblEstadoTurnoNBA;
+    private readonly List<RegistroEventoProductividad> historialEventosTurnoCompleto = new List<RegistroEventoProductividad>();
+    private Button btnExportarInforme;
+    private TextMeshProUGUI txtBtnExportarInforme;
+    private int ultimoFrameExportarInforme = -1;
+
+    public IReadOnlyList<RegistroEventoProductividad> HistorialEventosTurnoCompleto => historialEventosTurnoCompleto;
 
     [Header("Telemetría Dron de Soporte (Panel_Flota)")]
     public GameObject filaDronSoporte;
@@ -128,6 +139,7 @@ public class DashboardUI : MonoBehaviour
     public Button btnCamAuto;
     public Button btnCamGeneral;
     public Button btnCamEVE;
+    public Button btnCamEVEInferior;
     public Button btnCamAMR01;
     public Button btnCamAMR02;
     public Button btnCamAMR03;
@@ -161,6 +173,14 @@ public class DashboardUI : MonoBehaviour
     public Button btnPausaSimulacion;
     public Image imgBtnPausaSimulacion;
     public TextMeshProUGUI txtBtnPausaSimulacion;
+    public Button btnReiniciarTurno;
+    public Image imgBtnReiniciarTurno;
+    public TextMeshProUGUI txtBtnReiniciarTurno;
+    public Outline outlineBtnReiniciarTurno;
+    public Image imgHaloReiniciarTurno;
+
+    public bool IluminacionReiniciarTurnoActiva { get; private set; } = false;
+    public bool PopupCierreTurnoActivo { get; private set; } = false;
 
     [Header("Control de Ingesta JSON (Estado y Capacidad)")]
     public Button btnIngestarJSON;
@@ -175,13 +195,21 @@ public class DashboardUI : MonoBehaviour
 
     private RobotManagerEVE eveSuscritoPausa;
     private RobotManagerEVE eveSuscritoAdmisionJSON;
+    private RobotManagerEVE eveSuscritoTurno;
     private Coroutine rutinaAutoCierrePopupCapacidad;
+    private Coroutine rutinaHaloReiniciarTurno;
     private bool? ultimoEstadoBtnJsonDisponible;
     private string ultimoTextoBtnJson = string.Empty;
     private float tiempoProximoCheckBtnJson = 0f;
     private int ultimoFrameTogglePausa = -1;
+    private int ultimoFrameReiniciarTurno = -1;
     private static readonly Color ColorBtnPausaNormal = new Color(0.118f, 0.161f, 0.231f, 1f);
     private static readonly Color ColorBtnPausaActiva = new Color(0.706f, 0.325f, 0.035f, 1f);
+    private static readonly Color ColorBtnReiniciarBase = new Color(0.118f, 0.161f, 0.231f, 1f);
+    private static readonly Color ColorBtnReiniciarIluminado = new Color(0.086f, 0.640f, 0.415f, 1f);
+    private static readonly Color ColorBtnReiniciarPicoHalo = new Color(0.180f, 0.855f, 0.560f, 1f);
+    private static readonly Color ColorHaloReiniciar = new Color(0.200f, 0.980f, 0.680f, 0.78f);
+    private static readonly Color ColorOutlineReiniciar = new Color(0.250f, 1.000f, 0.720f, 0.95f);
     private static readonly Color ColorBtnJsonDisponible = new Color(0.086f, 0.565f, 0.341f, 1f);
     private static readonly Color ColorBtnJsonBloqueado = new Color(0.765f, 0.165f, 0.188f, 1f);
 
@@ -252,6 +280,7 @@ public class DashboardUI : MonoBehaviour
         }
 
         LimpiarHistorialBuzonSupervisor();
+        historialEventosTurnoCompleto.Clear();
         ResolverRobotManagerEVE()?.IniciarTurno();
         ConfigurarBarraOperativaInferior();
         ConfigurarBotonIngestaJSON();
@@ -722,9 +751,28 @@ public class DashboardUI : MonoBehaviour
             }
             if (slot.txtEstado != null)
             {
-                if (slot == telemetriaAMR02 && estado == RobotAMR.EstadoRobot.Inactivo && modoReservaAMR02)
+                RobotManagerEVE eve = ResolverRobotManagerEVE();
+                RobotAMR amrAsociado = ResolverAMREnEscenaPorSlot(slot, eve);
+                bool retornandoBanca = amrAsociado != null && amrAsociado.RetornandoABanca;
+                bool enBancaUnidad = (amrAsociado != null && amrAsociado.EnReservaBanca) ||
+                                     (slot == telemetriaAMR01 && modoBancaAMR01) ||
+                                     (slot == telemetriaAMR02 && (modoBancaAMR02 || modoReservaAMR02)) ||
+                                     (slot == telemetriaAMR03 && modoBancaAMR03);
+
+                if (estado == RobotAMR.EstadoRobot.Inactivo && retornandoBanca)
                 {
-                    slot.txtEstado.text = $"<color=#38BDF8>RESERVA / SOPORTE ({porcentaje * 100f:F0}%)</color>";
+                    slot.txtEstado.text = $"<color=#A855F7>RETORNO A BANCA ({porcentaje * 100f:F0}%)</color>";
+                }
+                else if (estado == RobotAMR.EstadoRobot.Inactivo && enBancaUnidad)
+                {
+                    if (slot == telemetriaAMR02 && modoReservaAMR02)
+                    {
+                        slot.txtEstado.text = $"<color=#38BDF8>RESERVA / SOPORTE ({porcentaje * 100f:F0}%)</color>";
+                    }
+                    else
+                    {
+                        slot.txtEstado.text = $"<color=#A855F7>EN BANCA / RESERVA ({porcentaje * 100f:F0}%)</color>";
+                    }
                 }
                 else if (slot == telemetriaAMR03 && estado == RobotAMR.EstadoRobot.Inactivo)
                 {
@@ -733,16 +781,19 @@ public class DashboardUI : MonoBehaviour
                 else
                 {
                     string textoEstado = FormatearEstadoVisual(estado);
-                    RobotManagerEVE eve = RobotManagerEVE.Instance;
-                    bool enMisionActiva = estado == RobotAMR.EstadoRobot.En_Transito ||
-                                          estado == RobotAMR.EstadoRobot.Extrayendo ||
-                                          estado == RobotAMR.EstadoRobot.Transportando ||
-                                          estado == RobotAMR.EstadoRobot.Entregando;
-                    if (eve != null && eve.turnoIniciado && eve.palletsEnColaWMS > 0 && enMisionActiva &&
-                        (slot == telemetriaAMR01 || slot == telemetriaAMR02))
+                    bool enEstadoConEficiencia = estado == RobotAMR.EstadoRobot.En_Transito ||
+                                                 estado == RobotAMR.EstadoRobot.Extrayendo ||
+                                                 estado == RobotAMR.EstadoRobot.Transportando ||
+                                                 estado == RobotAMR.EstadoRobot.Entregando ||
+                                                 estado == RobotAMR.EstadoRobot.Recargando ||
+                                                 estado == RobotAMR.EstadoRobot.Interrumpido;
+                    if (eve != null && eve.turnoIniciado && eve.palletsEnColaWMS > 0 && enEstadoConEficiencia &&
+                        (slot == telemetriaAMR01 || slot == telemetriaAMR02 || slot == telemetriaAMR03))
                     {
-                        float ef = slot == telemetriaAMR01 ? eve.EficienciaUnitariaAMR01 : eve.EficienciaUnitariaAMR02;
-                        textoEstado += $" <color=#64748B>|</color> <color={FormatearColorEficiencia(ef)}>Ef: {ef:F0}%</color>";
+                        float ef = slot == telemetriaAMR01
+                            ? eve.EficienciaUnitariaAMR01
+                            : (slot == telemetriaAMR02 ? eve.EficienciaUnitariaAMR02 : eve.EficienciaUnitariaAMR03);
+                        textoEstado += $" <color=#64748B>•</color> <color={FormatearColorEficiencia(ef)}>Ef. Op: {ef:F0}%</color>";
                     }
                     slot.txtEstado.text = textoEstado;
                 }
@@ -788,7 +839,7 @@ public class DashboardUI : MonoBehaviour
             case RobotAMR.EstadoRobot.Transportando: return "<color=#C084FC>TRANSPORTANDO</color>";
             case RobotAMR.EstadoRobot.Entregando: return "<color=#4ADE80>ENTREGANDO</color>";
             case RobotAMR.EstadoRobot.Interrumpido: return "<color=#EF4444>INTERRUMPIDO</color>";
-            case RobotAMR.EstadoRobot.Recargando: return "<color=#38BDF8>RECARGANDO (Inductivo 2h)</color>";
+            case RobotAMR.EstadoRobot.Recargando: return "<color=#38BDF8>RECARGANDO (2h)</color>";
             case RobotAMR.EstadoRobot.Apagado: return "<color=#EF4444>APAGADO (<3% BMS)</color>";
             case RobotAMR.EstadoRobot.FueraDeServicio_Danado: return "<color=#DC2626>DAÑADO / FUERA DE SERVICIO</color>";
             default: return estado.ToString().ToUpper();
@@ -813,15 +864,71 @@ public class DashboardUI : MonoBehaviour
         FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.RenderizarVista();
     }
 
+    private RobotAMR ResolverAMREnEscenaPorSlot(SlotTelemetriaAMR slot, RobotManagerEVE eve)
+    {
+        if (slot == null || eve == null) return null;
+        if (slot == telemetriaAMR01) return eve.robotAMR_01;
+        if (slot == telemetriaAMR02) return eve.robotAMR_02;
+        if (slot == telemetriaAMR03) return eve.robotAMR_03;
+        return null;
+    }
+
     public void ConfigurarReservaAMR02(bool enReserva)
     {
         modoReservaAMR02 = enReserva;
+        modoBancaAMR02 = enReserva;
         if (telemetriaAMR02 != null && telemetriaAMR02.txtEstado != null)
         {
             telemetriaAMR02.txtEstado.text = enReserva
                 ? "<color=#38BDF8>RESERVA / SOPORTE (80%)</color>"
                 : FormatearEstadoVisual(RobotAMR.EstadoRobot.Inactivo);
         }
+    }
+
+    public void ConfigurarEstadoBancaUnidad(string idRobot, bool enBanca, string detalleOpcional = null)
+    {
+        SlotTelemetriaAMR slot = ObtenerSlotPorId(idRobot);
+        if (slot == telemetriaAMR01) modoBancaAMR01 = enBanca;
+        else if (slot == telemetriaAMR02)
+        {
+            modoBancaAMR02 = enBanca;
+            modoReservaAMR02 = enBanca;
+        }
+        else if (slot == telemetriaAMR03) modoBancaAMR03 = enBanca;
+
+        RobotManagerEVE eve = ResolverRobotManagerEVE();
+        RobotAMR amr = ResolverAMREnEscenaPorSlot(slot, eve);
+        if (amr != null)
+        {
+            ActualizarBateria(amr.idRobot, amr.bateriaActual / 100f, amr.estadoActual);
+        }
+        else if (slot != null && slot.txtEstado != null && enBanca)
+        {
+            slot.txtEstado.text = !string.IsNullOrEmpty(detalleOpcional)
+                ? detalleOpcional
+                : "<color=#A855F7>EN BANCA / RESERVA</color>";
+        }
+    }
+
+    public void ActualizarEficienciaFlota(float ef01, float ef02, float ef03, float efPromedio, bool dualActivo)
+    {
+        RobotManagerEVE eve = ResolverRobotManagerEVE();
+        if (eve != null)
+        {
+            if (eve.robotAMR_01 != null)
+            {
+                ActualizarBateria(eve.robotAMR_01.idRobot, eve.robotAMR_01.bateriaActual / 100f, eve.robotAMR_01.estadoActual);
+            }
+            if (eve.robotAMR_02 != null)
+            {
+                ActualizarBateria(eve.robotAMR_02.idRobot, eve.robotAMR_02.bateriaActual / 100f, eve.robotAMR_02.estadoActual);
+            }
+            if (eve.robotAMR_03 != null)
+            {
+                ActualizarBateria(eve.robotAMR_03.idRobot, eve.robotAMR_03.bateriaActual / 100f, eve.robotAMR_03.estadoActual);
+            }
+        }
+        ActualizarMarcadorNBAHud(false);
     }
 
     public void ConfigurarEstadoSoporteAMR03(bool activo, string estadoTexto = "<color=#38BDF8>SOPORTE / RELEVO 24/7 (80% SoC)</color>")
@@ -884,8 +991,10 @@ public class DashboardUI : MonoBehaviour
     }
 
     private Queue<string> logQueue = new Queue<string>();
-    private const int MaxLineas = 60;
+    private const int MaxLineas = 120;
     private StringBuilder stringBuilderLog = new StringBuilder(4096);
+    private bool autoScrollTerminalEVE = true;
+    private bool actualizandoScrollTerminalInterno = false;
 
     void Awake()
     {
@@ -961,7 +1070,7 @@ public class DashboardUI : MonoBehaviour
             textoLogLegacy.alignment = TextAnchor.LowerLeft;
         }
 
-        ActualizarBannerTurno($"<b><color=#38BDF8>TURNO NOCTURNO:</color> {RelojSimuladorTurno.HoraActualFormateada} (Restan {RelojSimuladorTurno.TiempoRestanteFormateado} | Cierre {RelojSimuladorTurno.HoraCierreTurnoTexto}) | Química: <color=#F59E0B>LiFePO4</color> (80% - 20%)</b>");
+        ActualizarBannerTurno("<b><color=#38BDF8>FLOTA:</color> STANDBY | <color=#4ADE80>EF. OP: 100%</color> | <color=#F59E0B>LiFePO4</color></b>");
 
         InicializarPanelesColapsables();
         ConfigurarPopUpEjecutivoSLA();
@@ -1006,27 +1115,25 @@ public class DashboardUI : MonoBehaviour
             !eve.admisionNuevosPedidosBloqueada &&
             !eve.EnCompresionTemporalActiva)
         {
-            string horaAhora = RelojSimuladorTurno.HoraActualFormateada;
-            string tiempoRestante = RelojSimuladorTurno.TiempoRestanteFormateado;
             bool pausada = eve.SimulacionPausada;
             bool tieneCola = eve.palletsEnColaWMS > 0;
             bool dualActivo = eve.flotaEscaladaDual;
-            float efBanner = !tieneCola ? 100f : (dualActivo ? eve.EficienciaPromedioDual : eve.EficienciaUnitariaAMR01);
-            string claveBanner = $"{horaAhora}|{tiempoRestante}|{(pausada ? 1 : 0)}|{(dualActivo ? 2 : 1)}|{(tieneCola ? 1 : 0)}|{Mathf.RoundToInt(efBanner)}";
+            float efBanner = !tieneCola ? 100f : eve.EficienciaOperativaFlotaActiva;
+            string claveBanner = $"{(pausada ? 1 : 0)}|{(dualActivo ? 2 : 1)}|{(tieneCola ? 1 : 0)}|{Mathf.RoundToInt(efBanner)}";
             if (claveBanner != ultimaHoraBannerRegistrada)
             {
                 ultimaHoraBannerRegistrada = claveBanner;
-                string sufijoCierre = RelojSimuladorTurno.TurnoSuperoCierre
-                    ? $"CIERRE ALCANZADO ({RelojSimuladorTurno.HoraCierreTurnoTexto})"
-                    : $"Restan {tiempoRestante} | {RelojSimuladorTurno.HoraCierreTurnoTexto}";
                 string sufijoPausa = pausada ? " | <color=#F59E0B>PAUSA</color>" : string.Empty;
                 string colorEf = FormatearColorEficiencia(efBanner);
-                string textoEf = !tieneCola
-                    ? $"<color=#4ADE80>Ef: 100%</color>"
-                    : (dualActivo
-                        ? $"Ef. Dual (2 AMR): <color={colorEf}>{efBanner:F0}%</color>"
-                        : $"Ef. 1 AMR: <color={colorEf}>{efBanner:F0}%</color>");
-                ActualizarBannerTurno($"<b><color=#38BDF8>TURNO:</color> {horaAhora} ({sufijoCierre}) | {textoEf} | <color=#F59E0B>LiFePO4</color>{sufijoPausa}</b>");
+                if (!tieneCola)
+                {
+                    ActualizarBannerTurno($"<b><color=#38BDF8>FLOTA:</color> STANDBY | <color=#4ADE80>EF. OP: 100%</color> | <color=#F59E0B>LiFePO4</color>{sufijoPausa}</b>");
+                }
+                else
+                {
+                    string modoFlota = dualActivo ? "2 AMR" : "1 AMR";
+                    ActualizarBannerTurno($"<b><color=#38BDF8>FLOTA ({modoFlota}):</color> EF. OP: <color={colorEf}>{efBanner:F0}%</color> | <color=#F59E0B>LiFePO4</color>{sufijoPausa}</b>");
+                }
             }
         }
 
@@ -1220,6 +1327,8 @@ public class DashboardUI : MonoBehaviour
             var t = panelTerminalRect.Find("Header_Terminal/Btn_Toggle_Terminal/Text (TMP)");
             if (t != null) txtBtnToggleTerminal = t.GetComponent<TextMeshProUGUI>();
         }
+
+        ConfigurarScrollTerminalEVE();
     }
 
     public void TogglePanelManifiesto()
@@ -1362,8 +1471,12 @@ public class DashboardUI : MonoBehaviour
             if (scrollbar != null) scrollbar.gameObject.SetActive(true);
             if (scroll != null)
             {
+                ConfigurarScrollTerminalEVE();
                 scroll.enabled = true;
+                actualizandoScrollTerminalInterno = true;
+                autoScrollTerminalEVE = true;
                 scroll.verticalNormalizedPosition = 0f;
+                actualizandoScrollTerminalInterno = false;
             }
             if (txtBtnToggleTerminal != null) txtBtnToggleTerminal.text = "[-]";
         }
@@ -1422,6 +1535,20 @@ public class DashboardUI : MonoBehaviour
             Transform t = panelMarcadorNBAHud.transform.Find("Txt_Estado_Turno_NBA");
             if (t != null) txtEstadoTurnoNBA = t.GetComponent<TextMeshProUGUI>();
         }
+        if (lblEstadoTurnoNBA == null)
+        {
+            Transform t = panelMarcadorNBAHud.transform.Find("Lbl_Estado_Turno");
+            if (t != null) lblEstadoTurnoNBA = t.GetComponent<TextMeshProUGUI>();
+        }
+        if (lblEstadoTurnoNBA != null)
+        {
+            lblEstadoTurnoNBA.text = "EF. OPERATIVA";
+        }
+        if (txtPredictibilidadSLANBA == null)
+        {
+            Transform t = panelMarcadorNBAHud.transform.Find("Txt_Predictibilidad_SLA_NBA");
+            if (t != null) txtPredictibilidadSLANBA = t.GetComponent<TextMeshProUGUI>();
+        }
         if (imgAcentoMarcadorNBA == null)
         {
             Transform t = panelMarcadorNBAHud.transform.Find("Franja_Acento_NBA");
@@ -1431,7 +1558,7 @@ public class DashboardUI : MonoBehaviour
 
     public void ActualizarMarcadorNBAHud(bool forzar = false)
     {
-        if (panelMarcadorNBAHud == null)
+        if (panelMarcadorNBAHud == null || (txtPredictibilidadSLANBA == null && panelMarcadorNBAHud != null))
         {
             ConfigurarMarcadorNBAHud();
         }
@@ -1444,60 +1571,119 @@ public class DashboardUI : MonoBehaviour
 
         RobotManagerEVE eve = RobotManagerEVE.Instance;
         bool turnoIniciado = eve != null && eve.turnoIniciado;
+        bool turnoCerrado = eve != null && eve.turnoCerrado;
         bool faseCritica = eve != null && (eve.turnoEnFaseCritica || eve.operacionDetenidaPorSeguridad);
         bool pausada = eve != null && eve.SimulacionPausada;
         bool bloqueoAdmision = eve != null && eve.admisionNuevosPedidosBloqueada;
         bool dualActivo = eve != null && eve.flotaEscaladaDual;
         bool tieneCola = eve != null && eve.palletsEnColaWMS > 0;
-        float eficiencia = !tieneCola ? 100f : (eve != null ? (dualActivo ? eve.EficienciaPromedioDual : eve.EficienciaUnitariaAMR01) : 100f);
+        float eficiencia = !tieneCola ? 100f : (eve != null ? eve.EficienciaOperativaFlotaActiva : 100f);
+
+        Color rojoCritico = new Color(0.94f, 0.27f, 0.27f, 1f);
+        Color ambarOperativo = new Color(0.98f, 0.75f, 0.14f, 1f);
+        Color verdeOptimo = new Color(0.29f, 0.87f, 0.50f, 1f);
+        Color cyanNominal = new Color(0.22f, 0.74f, 0.97f, 1f);
 
         string estadoTexto;
-        Color colorAcento;
+        string slaTexto;
+        Color colorEf;
+        Color colorSLA;
         Color colorRestante;
 
-        if (faseCritica)
+        if (turnoCerrado)
+        {
+            estadoTexto = "SE CIERRA TURNO";
+            slaTexto = "TURNO CERRADO";
+            colorEf = rojoCritico;
+            colorSLA = rojoCritico;
+            colorRestante = rojoCritico;
+        }
+        else if (faseCritica)
         {
             estadoTexto = "PARADA SEGURIDAD";
-            colorAcento = new Color(0.94f, 0.27f, 0.27f, 1f);
-            colorRestante = colorAcento;
+            slaTexto = "FLOTA DETENIDA";
+            colorEf = rojoCritico;
+            colorSLA = rojoCritico;
+            colorRestante = rojoCritico;
         }
         else if (cierre)
         {
             estadoTexto = $"CIERRE {RelojSimuladorTurno.HoraCierreTurnoTexto}";
-            colorAcento = new Color(0.94f, 0.27f, 0.27f, 1f);
-            colorRestante = colorAcento;
+            slaTexto = "JORNADA CUMPLIDA";
+            colorEf = rojoCritico;
+            colorSLA = rojoCritico;
+            colorRestante = rojoCritico;
         }
         else if (pausada)
         {
             estadoTexto = "PAUSA SUPERVISOR";
-            colorAcento = new Color(0.98f, 0.75f, 0.14f, 1f);
-            colorRestante = colorAcento;
-        }
-        else if (bloqueoAdmision)
-        {
-            estadoTexto = "CONTINUIDAD";
-            colorAcento = new Color(0.98f, 0.75f, 0.14f, 1f);
-            colorRestante = horasRestantes <= 0.5f ? new Color(0.94f, 0.27f, 0.27f, 1f) : colorAcento;
+            slaTexto = "SIM. PAUSADA";
+            colorEf = ambarOperativo;
+            colorSLA = ambarOperativo;
+            colorRestante = ambarOperativo;
         }
         else if (!turnoIniciado)
         {
             estadoTexto = "STANDBY • 8H";
-            colorAcento = new Color(0.22f, 0.74f, 0.97f, 1f);
-            colorRestante = new Color(0.98f, 0.75f, 0.14f, 1f);
+            slaTexto = "STANDBY • 0 PAL";
+            colorEf = cyanNominal;
+            colorSLA = cyanNominal;
+            colorRestante = ambarOperativo;
         }
         else
         {
-            string prefijo = dualActivo ? "DUAL 2 AMR" : "1 AMR";
+            string prefijo = dualActivo ? "2 AMR" : "1 AMR";
             estadoTexto = $"{prefijo} • EF {eficiencia:F0}%";
-            colorAcento = horasRestantes <= 0.5f
-                ? new Color(0.94f, 0.27f, 0.27f, 1f)
-                : (tieneCola ? new Color(0.29f, 0.87f, 0.50f, 1f) : new Color(0.22f, 0.74f, 0.97f, 1f));
-            colorRestante = horasRestantes <= 0.5f
-                ? new Color(0.94f, 0.27f, 0.27f, 1f)
-                : new Color(0.98f, 0.75f, 0.14f, 1f);
+            if (eficiencia < RobotManagerEVE.UmbralEficienciaDualBuzon)
+            {
+                colorEf = rojoCritico;
+            }
+            else if (eficiencia < RobotManagerEVE.UmbralEficienciaSegundoAMR)
+            {
+                colorEf = ambarOperativo;
+            }
+            else
+            {
+                colorEf = tieneCola ? verdeOptimo : cyanNominal;
+            }
+
+            var estadoSLA = eve != null ? eve.PredictibilidadSLATurno : RobotManagerEVE.EstadoPredictibilidadSLA.Standby;
+            string resumenSLA = eve != null ? eve.ResumenPredictibilidadSLACorto : "STANDBY • 0 PAL";
+            if (bloqueoAdmision)
+            {
+                slaTexto = tieneCola ? $"CONT. • {resumenSLA}" : "CONT. • BLOQ. ADM";
+                colorSLA = estadoSLA == RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo ? rojoCritico : ambarOperativo;
+            }
+            else
+            {
+                slaTexto = resumenSLA;
+                switch (estadoSLA)
+                {
+                    case RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo:
+                        colorSLA = rojoCritico;
+                        break;
+                    case RobotManagerEVE.EstadoPredictibilidadSLA.Ajustado:
+                        colorSLA = ambarOperativo;
+                        break;
+                    case RobotManagerEVE.EstadoPredictibilidadSLA.Viable:
+                        colorSLA = verdeOptimo;
+                        break;
+                    default:
+                        colorSLA = cyanNominal;
+                        break;
+                }
+            }
+
+            colorRestante = horasRestantes <= 0.5f ? rojoCritico : ambarOperativo;
         }
 
-        string clave = $"{horaActual}|{tiempoRestante}|{estadoTexto}|{colorAcento.r:F2}{colorRestante.r:F2}";
+        Color colorAcento = (colorEf == rojoCritico || colorSLA == rojoCritico || horasRestantes <= 0.5f)
+            ? rojoCritico
+            : ((colorEf == ambarOperativo || colorSLA == ambarOperativo)
+                ? ambarOperativo
+                : ((colorEf == verdeOptimo || colorSLA == verdeOptimo) ? verdeOptimo : cyanNominal));
+
+        string clave = $"{horaActual}|{tiempoRestante}|{estadoTexto}|{slaTexto}|{colorEf.r:F2}{colorEf.g:F2}|{colorSLA.r:F2}{colorSLA.g:F2}|{colorRestante.r:F2}";
         if (!forzar && clave == ultimaClaveMarcadorNBA)
         {
             return;
@@ -1513,7 +1699,12 @@ public class DashboardUI : MonoBehaviour
         if (txtEstadoTurnoNBA != null)
         {
             txtEstadoTurnoNBA.text = estadoTexto;
-            txtEstadoTurnoNBA.color = colorAcento;
+            txtEstadoTurnoNBA.color = colorEf;
+        }
+        if (txtPredictibilidadSLANBA != null)
+        {
+            txtPredictibilidadSLANBA.text = slaTexto;
+            txtPredictibilidadSLANBA.color = colorSLA;
         }
         if (imgAcentoMarcadorNBA != null) imgAcentoMarcadorNBA.color = colorAcento;
     }
@@ -1559,6 +1750,13 @@ public class DashboardUI : MonoBehaviour
             eveSuscritoAdmisionJSON = null;
         }
 
+        if (eveSuscritoTurno != null)
+        {
+            eveSuscritoTurno.OnTurnoCerrado -= OnTurnoCerradoDesdeEVE;
+            eveSuscritoTurno.OnTurnoReiniciado -= OnTurnoReiniciadoDesdeEVE;
+            eveSuscritoTurno = null;
+        }
+
         if (audioSuscritoAlarma != null)
         {
             audioSuscritoAlarma.OnEstadoAlarmaFabricaCambiado -= OnEstadoAlarmaFabricaCambiado;
@@ -1569,6 +1767,11 @@ public class DashboardUI : MonoBehaviour
         {
             tmsSuscritoMuelle.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleCambiado;
             tmsSuscritoMuelle = null;
+        }
+
+        if (scrollTerminalEVE != null)
+        {
+            scrollTerminalEVE.onValueChanged.RemoveListener(OnScrollTerminalEVEValueChanged);
         }
 
         if (Time.timeScale == 0f)
@@ -1598,8 +1801,23 @@ public class DashboardUI : MonoBehaviour
         if (rutinaAutoCierrePopup != null)
         {
             StopCoroutine(rutinaAutoCierrePopup);
+            rutinaAutoCierrePopup = null;
         }
-        rutinaAutoCierrePopup = StartCoroutine(AutoCerrarPopupSLA(Mathf.Max(0.5f, duracion)));
+        if (duracion > 0f)
+        {
+            PopupCierreTurnoActivo = false;
+            rutinaAutoCierrePopup = StartCoroutine(AutoCerrarPopupSLA(Mathf.Max(0.5f, duracion)));
+        }
+    }
+
+    public void MostrarPopUpCierreTurno(string motivoDetalle)
+    {
+        string detalle = !string.IsNullOrEmpty(motivoDetalle)
+            ? $"{motivoDetalle}\nDespachos bloqueados. Pulse el botón luminoso <b>REINICIAR TURNO</b> para iniciar un nuevo turno."
+            : "Jornada finalizada y despachos detenidos. Pulse el botón luminoso <b>REINICIAR TURNO</b> para continuar.";
+
+        MostrarPopUpEjecutivoSLA("<color=#F59E0B>Se cierra turno</color>", detalle, -1f);
+        PopupCierreTurnoActivo = true;
     }
 
     private IEnumerator AutoCerrarPopupSLA(float duracion)
@@ -1609,6 +1827,7 @@ public class DashboardUI : MonoBehaviour
         {
             panelPopupSLA.SetActive(false);
         }
+        PopupCierreTurnoActivo = false;
         rutinaAutoCierrePopup = null;
     }
 
@@ -1619,6 +1838,7 @@ public class DashboardUI : MonoBehaviour
             StopCoroutine(rutinaAutoCierrePopup);
             rutinaAutoCierrePopup = null;
         }
+        PopupCierreTurnoActivo = false;
         if (panelPopupSLA != null)
         {
             panelPopupSLA.SetActive(false);
@@ -1654,8 +1874,15 @@ public class DashboardUI : MonoBehaviour
     {
         if (string.IsNullOrEmpty(informeTecnico)) return;
 
-        historialFeedbackSupervisor.Add(informeTecnico);
+        string informeFormateado = informeTecnico;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(informeFormateado, @"\b\d{2}:\d{2}:\d{2}\b"))
+        {
+            informeFormateado = $"[{RelojSimuladorTurno.HoraActualFormateada}] {informeFormateado}";
+        }
+
+        historialFeedbackSupervisor.Add(informeFormateado);
         contadorFeedbackBuzon = historialFeedbackSupervisor.Count;
+        RegistrarEventoEstructurado(informeFormateado, "BUZON_SUPERVISOR");
 
         if (txtBtnBuzonSupervisor == null)
         {
@@ -1704,7 +1931,7 @@ public class DashboardUI : MonoBehaviour
     public void AbrirVentanaBuzonSupervisor()
     {
         RobotManagerEVE eve = ResolverRobotManagerEVE();
-        if (eve != null && Application.isPlaying && !eve.turnoIniciado) return;
+        if (eve != null && Application.isPlaying && !eve.turnoIniciado && !eve.turnoCerrado && historialFeedbackSupervisor.Count == 0) return;
 
         AsegurarVentanaBuzonSupervisor();
         if (panelBuzonSupervisor == null) return;
@@ -2182,6 +2409,7 @@ public class DashboardUI : MonoBehaviour
             if (btnCamAuto == null) btnCamAuto = panelSelectorCamaras.transform.Find("Btn_Cam_Auto")?.GetComponent<Button>();
             if (btnCamGeneral == null) btnCamGeneral = panelSelectorCamaras.transform.Find("Btn_Cam_General")?.GetComponent<Button>();
             if (btnCamEVE == null) btnCamEVE = panelSelectorCamaras.transform.Find("Btn_Cam_EVE")?.GetComponent<Button>();
+            if (btnCamEVEInferior == null) btnCamEVEInferior = panelSelectorCamaras.transform.Find("Btn_Cam_EVE_Inferior")?.GetComponent<Button>();
             if (btnCamAMR01 == null) btnCamAMR01 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR01")?.GetComponent<Button>();
             if (btnCamAMR02 == null) btnCamAMR02 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR02")?.GetComponent<Button>();
             if (btnCamAMR03 == null) btnCamAMR03 = panelSelectorCamaras.transform.Find("Btn_Cam_AMR03")?.GetComponent<Button>();
@@ -2190,6 +2418,7 @@ public class DashboardUI : MonoBehaviour
             VincularBotonSelectorCamara(btnCamAuto, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AutoDirectorWMS));
             VincularBotonSelectorCamara(btnCamGeneral, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.GeneralPlanta));
             VincularBotonSelectorCamara(btnCamEVE, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.EveOrquestador));
+            VincularBotonSelectorCamara(btnCamEVEInferior, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.EveInferior));
             VincularBotonSelectorCamara(btnCamAMR01, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR01));
             VincularBotonSelectorCamara(btnCamAMR02, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR02));
             VincularBotonSelectorCamara(btnCamAMR03, () => SeleccionarVistaDesdeUI(DirectorCinematico.ModoVistaCamara.AMR03));
@@ -2234,6 +2463,7 @@ public class DashboardUI : MonoBehaviour
                 case DirectorCinematico.ModoVistaCamara.AutoDirectorWMS: dir.SeleccionarModoAuto(); break;
                 case DirectorCinematico.ModoVistaCamara.GeneralPlanta: dir.SeleccionarVistaGeneral(); break;
                 case DirectorCinematico.ModoVistaCamara.EveOrquestador: dir.SeleccionarVistaEVE(); break;
+                case DirectorCinematico.ModoVistaCamara.EveInferior: dir.SeleccionarVistaEVEInferior(); break;
                 case DirectorCinematico.ModoVistaCamara.AMR01: dir.SeleccionarVistaAMR(1); break;
                 case DirectorCinematico.ModoVistaCamara.AMR02: dir.SeleccionarVistaAMR(2); break;
                 case DirectorCinematico.ModoVistaCamara.AMR03: dir.SeleccionarVistaAMR(3); break;
@@ -2424,10 +2654,121 @@ public class DashboardUI : MonoBehaviour
         ConfigurarPopUpEjecutivoSLA();
     }
 
+    public void ConfigurarScrollTerminalEVE()
+    {
+        if (scrollTerminalEVE == null)
+        {
+            Transform tPanel = transform.Find("HUD_Operativo/Panel_Terminal_EVE");
+            if (tPanel != null) scrollTerminalEVE = tPanel.GetComponent<ScrollRect>();
+        }
+        if (scrollTerminalEVE == null) return;
+
+        scrollTerminalEVE.vertical = true;
+        scrollTerminalEVE.horizontal = false;
+        scrollTerminalEVE.movementType = ScrollRect.MovementType.Clamped;
+        scrollTerminalEVE.inertia = true;
+        scrollTerminalEVE.scrollSensitivity = 28f;
+
+        if (scrollTerminalEVE.viewport != null)
+        {
+            Image imgViewport = scrollTerminalEVE.viewport.GetComponent<Image>();
+            if (imgViewport != null) imgViewport.raycastTarget = true;
+        }
+        if (textoLogTMP is Graphic gTmp)
+        {
+            gTmp.raycastTarget = true;
+        }
+        if (textoLogLegacy != null)
+        {
+            textoLogLegacy.raycastTarget = true;
+        }
+
+        scrollTerminalEVE.onValueChanged.RemoveListener(OnScrollTerminalEVEValueChanged);
+        scrollTerminalEVE.onValueChanged.AddListener(OnScrollTerminalEVEValueChanged);
+    }
+
+    private void OnScrollTerminalEVEValueChanged(Vector2 pos)
+    {
+        if (actualizandoScrollTerminalInterno || scrollTerminalEVE == null) return;
+        if (scrollTerminalEVE.content == null || scrollTerminalEVE.viewport == null)
+        {
+            autoScrollTerminalEVE = pos.y <= 0.04f;
+            return;
+        }
+
+        float scrollable = scrollTerminalEVE.content.rect.height - scrollTerminalEVE.viewport.rect.height;
+        autoScrollTerminalEVE = scrollable <= 1f || pos.y <= 0.04f;
+    }
+
+    private void RegistrarEventoEstructurado(string textoCrudo, string fuentePorDefecto)
+    {
+        if (string.IsNullOrEmpty(textoCrudo)) return;
+        string limpio = System.Text.RegularExpressions.Regex.Replace(textoCrudo, "<.*?>", string.Empty).Trim();
+        if (string.IsNullOrEmpty(limpio)) return;
+
+        string hora = RelojSimuladorTurno.HoraActualFormateada;
+        var matchHora = System.Text.RegularExpressions.Regex.Match(limpio, @"\b(\d{2}:\d{2}:\d{2})\b");
+        if (matchHora.Success)
+        {
+            hora = matchHora.Groups[1].Value;
+        }
+
+        ClasificadorEventosProductividad.ClasificarEventoSCADA(
+            limpio,
+            fuentePorDefecto,
+            out string fuente,
+            out string categoria,
+            out string severidad,
+            out string entidad);
+
+        historialEventosTurnoCompleto.Add(new RegistroEventoProductividad
+        {
+            Indice = historialEventosTurnoCompleto.Count + 1,
+            HoraTurno = hora,
+            Fuente = fuente,
+            Categoria = categoria,
+            Severidad = severidad,
+            Entidad = entidad,
+            Mensaje = limpio
+        });
+    }
+
     public void RegistrarLog(string mensaje)
     {
         string timestamp = $"[{RelojSimuladorTurno.HoraActualFormateada}]";
         string logFinal = $"{timestamp} {mensaje}";
+        RegistrarEventoEstructurado(logFinal, "EVE");
+
+        if (scrollTerminalEVE != null)
+        {
+            scrollTerminalEVE.onValueChanged.RemoveListener(OnScrollTerminalEVEValueChanged);
+            scrollTerminalEVE.onValueChanged.AddListener(OnScrollTerminalEVEValueChanged);
+        }
+
+        float scrollablePrevio = 0f;
+        float distDesdeTope = 0f;
+        bool preservarLecturaManual = false;
+
+        if (scrollTerminalEVE != null && scrollTerminalEVE.content != null && scrollTerminalEVE.viewport != null)
+        {
+            scrollablePrevio = scrollTerminalEVE.content.rect.height - scrollTerminalEVE.viewport.rect.height;
+            if (scrollablePrevio > 4f)
+            {
+                if (scrollTerminalEVE.verticalNormalizedPosition > 0.04f)
+                {
+                    autoScrollTerminalEVE = false;
+                }
+                if (!autoScrollTerminalEVE)
+                {
+                    preservarLecturaManual = true;
+                    distDesdeTope = (1f - Mathf.Clamp01(scrollTerminalEVE.verticalNormalizedPosition)) * scrollablePrevio;
+                }
+            }
+            else
+            {
+                autoScrollTerminalEVE = true;
+            }
+        }
 
         logQueue.Enqueue(logFinal);
 
@@ -2440,13 +2781,33 @@ public class DashboardUI : MonoBehaviour
 
         if (scrollTerminalEVE != null)
         {
+            actualizandoScrollTerminalInterno = true;
             Canvas.ForceUpdateCanvases();
             if (scrollTerminalEVE.content != null)
             {
                 LayoutRebuilder.ForceRebuildLayoutImmediate(scrollTerminalEVE.content);
             }
             Canvas.ForceUpdateCanvases();
-            scrollTerminalEVE.verticalNormalizedPosition = 0f;
+
+            if (preservarLecturaManual && scrollTerminalEVE.content != null && scrollTerminalEVE.viewport != null)
+            {
+                float scrollableNuevo = scrollTerminalEVE.content.rect.height - scrollTerminalEVE.viewport.rect.height;
+                if (scrollableNuevo > 4f)
+                {
+                    scrollTerminalEVE.verticalNormalizedPosition = 1f - Mathf.Clamp01(distDesdeTope / scrollableNuevo);
+                }
+                else
+                {
+                    autoScrollTerminalEVE = true;
+                    scrollTerminalEVE.verticalNormalizedPosition = 0f;
+                }
+            }
+            else if (autoScrollTerminalEVE)
+            {
+                scrollTerminalEVE.verticalNormalizedPosition = 0f;
+            }
+
+            actualizandoScrollTerminalInterno = false;
         }
     }
 
@@ -2494,30 +2855,35 @@ public class DashboardUI : MonoBehaviour
             ? barraOperativaInferior.transform
             : transform.Find("HUD_Operativo/Barra_Operativa_Inferior");
 
-        if (barra == null) return;
-        barraOperativaInferior = barra.gameObject;
+        if (barra != null)
+        {
+            barraOperativaInferior = barra.gameObject;
 
-        if (btnPausaSimulacion == null)
-        {
-            btnPausaSimulacion = barra.Find("Btn_Pausa_Simulacion")?.GetComponent<Button>();
-        }
-        if (imgBtnPausaSimulacion == null && btnPausaSimulacion != null)
-        {
-            imgBtnPausaSimulacion = btnPausaSimulacion.GetComponent<Image>();
-        }
-        if (txtBtnPausaSimulacion == null && btnPausaSimulacion != null)
-        {
-            txtBtnPausaSimulacion = btnPausaSimulacion.GetComponentInChildren<TextMeshProUGUI>(true);
-        }
-
-        if (btnPausaSimulacion != null)
-        {
-            btnPausaSimulacion.onClick.RemoveListener(OnClickPausarReanudarSimulacion);
-            if (btnPausaSimulacion.onClick.GetPersistentEventCount() == 0)
+            if (btnPausaSimulacion == null)
             {
-                btnPausaSimulacion.onClick.AddListener(OnClickPausarReanudarSimulacion);
+                btnPausaSimulacion = barra.Find("Btn_Pausa_Simulacion")?.GetComponent<Button>();
+            }
+            if (imgBtnPausaSimulacion == null && btnPausaSimulacion != null)
+            {
+                imgBtnPausaSimulacion = btnPausaSimulacion.GetComponent<Image>();
+            }
+            if (txtBtnPausaSimulacion == null && btnPausaSimulacion != null)
+            {
+                txtBtnPausaSimulacion = btnPausaSimulacion.GetComponentInChildren<TextMeshProUGUI>(true);
+            }
+
+            if (btnPausaSimulacion != null)
+            {
+                btnPausaSimulacion.onClick.RemoveListener(OnClickPausarReanudarSimulacion);
+                if (btnPausaSimulacion.onClick.GetPersistentEventCount() == 0)
+                {
+                    btnPausaSimulacion.onClick.AddListener(OnClickPausarReanudarSimulacion);
+                }
             }
         }
+
+        AsegurarBotonReiniciarTurno(barra);
+        AsegurarBotonExportarInforme(barra);
 
         RobotManagerEVE eve = ResolverRobotManagerEVE();
 
@@ -2540,6 +2906,337 @@ public class DashboardUI : MonoBehaviour
         {
             ActualizarVisualBotonPausa(false);
         }
+
+        if (eveSuscritoTurno != eve)
+        {
+            if (eveSuscritoTurno != null)
+            {
+                eveSuscritoTurno.OnTurnoCerrado -= OnTurnoCerradoDesdeEVE;
+                eveSuscritoTurno.OnTurnoReiniciado -= OnTurnoReiniciadoDesdeEVE;
+            }
+            eveSuscritoTurno = eve;
+        }
+
+        if (eveSuscritoTurno != null)
+        {
+            eveSuscritoTurno.OnTurnoCerrado -= OnTurnoCerradoDesdeEVE;
+            eveSuscritoTurno.OnTurnoCerrado += OnTurnoCerradoDesdeEVE;
+            eveSuscritoTurno.OnTurnoReiniciado -= OnTurnoReiniciadoDesdeEVE;
+            eveSuscritoTurno.OnTurnoReiniciado += OnTurnoReiniciadoDesdeEVE;
+            ActivarIluminacionBotonReiniciarTurno(eveSuscritoTurno.turnoCerrado);
+        }
+        else
+        {
+            ActivarIluminacionBotonReiniciarTurno(false);
+        }
+    }
+
+    private void AsegurarBotonReiniciarTurno(Transform barra)
+    {
+        Transform contenedor = barra != null ? barra : transform;
+        if (btnReiniciarTurno == null && barra != null)
+        {
+            btnReiniciarTurno = barra.Find("Btn_Reiniciar_Turno")?.GetComponent<Button>();
+        }
+
+        if (btnReiniciarTurno == null)
+        {
+            GameObject goBtn = new GameObject("Btn_Reiniciar_Turno", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(LayoutElement), typeof(Outline), typeof(BotonClickSFX));
+            goBtn.transform.SetParent(contenedor, false);
+            btnReiniciarTurno = goBtn.GetComponent<Button>();
+            imgBtnReiniciarTurno = goBtn.GetComponent<Image>();
+            imgBtnReiniciarTurno.color = ColorBtnReiniciarBase;
+            LayoutElement le = goBtn.GetComponent<LayoutElement>();
+            le.minWidth = 196f;
+            le.preferredWidth = 196f;
+            le.preferredHeight = 36f;
+            le.layoutPriority = 1;
+            outlineBtnReiniciarTurno = goBtn.GetComponent<Outline>();
+            outlineBtnReiniciarTurno.effectColor = new Color(ColorOutlineReiniciar.r, ColorOutlineReiniciar.g, ColorOutlineReiniciar.b, 0f);
+            outlineBtnReiniciarTurno.effectDistance = new Vector2(2.5f, -2.5f);
+
+            GameObject goHalo = new GameObject("Halo_Luminoso_Reiniciar", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Outline));
+            goHalo.transform.SetParent(goBtn.transform, false);
+            RectTransform rtHalo = goHalo.GetComponent<RectTransform>();
+            rtHalo.anchorMin = Vector2.zero;
+            rtHalo.anchorMax = Vector2.one;
+            rtHalo.offsetMin = new Vector2(-6f, -6f);
+            rtHalo.offsetMax = new Vector2(6f, 6f);
+            imgHaloReiniciarTurno = goHalo.GetComponent<Image>();
+            imgHaloReiniciarTurno.color = new Color(ColorHaloReiniciar.r, ColorHaloReiniciar.g, ColorHaloReiniciar.b, 0f);
+            imgHaloReiniciarTurno.raycastTarget = false;
+            Outline haloOut = goHalo.GetComponent<Outline>();
+            haloOut.effectColor = new Color(ColorHaloReiniciar.r, ColorHaloReiniciar.g, ColorHaloReiniciar.b, 0.85f);
+            haloOut.effectDistance = new Vector2(3f, -3f);
+            goHalo.SetActive(false);
+
+            GameObject goTxt = new GameObject("Text (TMP)", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+            goTxt.transform.SetParent(goBtn.transform, false);
+            RectTransform rtTxt = goTxt.GetComponent<RectTransform>();
+            rtTxt.anchorMin = Vector2.zero;
+            rtTxt.anchorMax = Vector2.one;
+            rtTxt.sizeDelta = Vector2.zero;
+            txtBtnReiniciarTurno = goTxt.GetComponent<TextMeshProUGUI>();
+            txtBtnReiniciarTurno.text = "REINICIAR TURNO";
+            txtBtnReiniciarTurno.fontSize = 14f;
+            txtBtnReiniciarTurno.fontStyle = FontStyles.Bold;
+            txtBtnReiniciarTurno.alignment = TextAlignmentOptions.Center;
+            txtBtnReiniciarTurno.color = Color.white;
+            txtBtnReiniciarTurno.raycastTarget = false;
+        }
+        else
+        {
+            if (imgBtnReiniciarTurno == null) imgBtnReiniciarTurno = btnReiniciarTurno.GetComponent<Image>();
+            if (outlineBtnReiniciarTurno == null) outlineBtnReiniciarTurno = btnReiniciarTurno.GetComponent<Outline>();
+            if (imgHaloReiniciarTurno == null)
+            {
+                imgHaloReiniciarTurno = btnReiniciarTurno.transform.Find("Halo_Luminoso_Reiniciar")?.GetComponent<Image>();
+            }
+            if (txtBtnReiniciarTurno == null)
+            {
+                txtBtnReiniciarTurno = btnReiniciarTurno.transform.Find("Text (TMP)")?.GetComponent<TextMeshProUGUI>()
+                                    ?? btnReiniciarTurno.GetComponentInChildren<TextMeshProUGUI>(true);
+            }
+        }
+
+        if (btnReiniciarTurno != null)
+        {
+            btnReiniciarTurno.onClick.RemoveListener(OnClickReiniciarTurno);
+            if (btnReiniciarTurno.onClick.GetPersistentEventCount() == 0)
+            {
+                btnReiniciarTurno.onClick.AddListener(OnClickReiniciarTurno);
+            }
+        }
+    }
+
+    private void AsegurarBotonExportarInforme(Transform barra)
+    {
+        if (btnExportarInforme == null && barra != null)
+        {
+            btnExportarInforme = barra.Find("Btn_Exportar_CSV")?.GetComponent<Button>();
+        }
+        if (btnExportarInforme == null)
+        {
+            GameObject goExport = GameObject.Find("Btn_Exportar_CSV");
+            if (goExport != null)
+            {
+                btnExportarInforme = goExport.GetComponent<Button>();
+            }
+        }
+        if (btnExportarInforme == null) return;
+
+        if (txtBtnExportarInforme == null)
+        {
+            txtBtnExportarInforme = btnExportarInforme.transform.Find("Text (TMP)")?.GetComponent<TextMeshProUGUI>()
+                                 ?? btnExportarInforme.GetComponentInChildren<TextMeshProUGUI>(true);
+        }
+        if (txtBtnExportarInforme != null && txtBtnExportarInforme.text.Contains("CSV"))
+        {
+            txtBtnExportarInforme.text = "EXPORTAR INFORME";
+        }
+
+        btnExportarInforme.onClick.RemoveListener(OnClickExportarInformeProductividad);
+        if (btnExportarInforme.onClick.GetPersistentEventCount() == 0)
+        {
+            btnExportarInforme.onClick.AddListener(OnClickExportarInformeProductividad);
+        }
+    }
+
+    public void OnClickExportarInformeProductividad()
+    {
+        if (ultimoFrameExportarInforme == Time.frameCount) return;
+        ultimoFrameExportarInforme = Time.frameCount;
+        ExportadorTelemetriaCSV.ExportarPaqueteProductividad(out _, motivoDisparo: "MANUAL_HUD");
+    }
+
+    public void ActivarIluminacionBotonReiniciarTurno(bool activar)
+    {
+        if (btnReiniciarTurno == null)
+        {
+            AsegurarBotonReiniciarTurno(barraOperativaInferior != null ? barraOperativaInferior.transform : null);
+        }
+
+        IluminacionReiniciarTurnoActiva = activar;
+
+        if (rutinaHaloReiniciarTurno != null)
+        {
+            StopCoroutine(rutinaHaloReiniciarTurno);
+            rutinaHaloReiniciarTurno = null;
+        }
+
+        if (activar)
+        {
+            if (imgBtnReiniciarTurno != null)
+            {
+                imgBtnReiniciarTurno.color = ColorBtnReiniciarIluminado;
+            }
+            if (outlineBtnReiniciarTurno != null)
+            {
+                outlineBtnReiniciarTurno.enabled = true;
+                outlineBtnReiniciarTurno.effectColor = ColorOutlineReiniciar;
+                outlineBtnReiniciarTurno.effectDistance = new Vector2(2.5f, -2.5f);
+            }
+            if (imgHaloReiniciarTurno != null)
+            {
+                imgHaloReiniciarTurno.gameObject.SetActive(true);
+                imgHaloReiniciarTurno.color = ColorHaloReiniciar;
+                imgHaloReiniciarTurno.rectTransform.localScale = Vector3.one;
+            }
+            if (txtBtnReiniciarTurno != null)
+            {
+                txtBtnReiniciarTurno.text = "REINICIAR TURNO [!]";
+            }
+
+            if (Application.isPlaying && isActiveAndEnabled && btnReiniciarTurno != null && btnReiniciarTurno.gameObject.activeInHierarchy)
+            {
+                rutinaHaloReiniciarTurno = StartCoroutine(PulsoHaloReiniciarTurno());
+            }
+        }
+        else
+        {
+            if (imgBtnReiniciarTurno != null)
+            {
+                imgBtnReiniciarTurno.color = ColorBtnReiniciarBase;
+            }
+            if (outlineBtnReiniciarTurno != null)
+            {
+                outlineBtnReiniciarTurno.effectColor = new Color(ColorOutlineReiniciar.r, ColorOutlineReiniciar.g, ColorOutlineReiniciar.b, 0f);
+            }
+            if (imgHaloReiniciarTurno != null)
+            {
+                imgHaloReiniciarTurno.color = new Color(ColorHaloReiniciar.r, ColorHaloReiniciar.g, ColorHaloReiniciar.b, 0f);
+                imgHaloReiniciarTurno.rectTransform.localScale = Vector3.one;
+                imgHaloReiniciarTurno.gameObject.SetActive(false);
+            }
+            if (txtBtnReiniciarTurno != null)
+            {
+                txtBtnReiniciarTurno.text = "REINICIAR TURNO";
+            }
+        }
+    }
+
+    private IEnumerator PulsoHaloReiniciarTurno()
+    {
+        float tiempo = 0f;
+        while (IluminacionReiniciarTurnoActiva)
+        {
+            tiempo += Time.unscaledDeltaTime;
+            float pulso = 0.5f * (1f + Mathf.Sin(tiempo * 4.5f));
+
+            if (imgBtnReiniciarTurno != null)
+            {
+                imgBtnReiniciarTurno.color = Color.Lerp(ColorBtnReiniciarIluminado, ColorBtnReiniciarPicoHalo, pulso);
+            }
+            if (outlineBtnReiniciarTurno != null)
+            {
+                Color oc = ColorOutlineReiniciar;
+                oc.a = Mathf.Lerp(0.55f, 1.0f, pulso);
+                outlineBtnReiniciarTurno.effectColor = oc;
+            }
+            if (imgHaloReiniciarTurno != null)
+            {
+                Color hc = ColorHaloReiniciar;
+                hc.a = Mathf.Lerp(0.28f, 0.86f, pulso);
+                imgHaloReiniciarTurno.color = hc;
+                float escala = Mathf.Lerp(1.0f, 1.07f, pulso);
+                imgHaloReiniciarTurno.rectTransform.localScale = new Vector3(escala, escala, 1f);
+            }
+            yield return null;
+        }
+        rutinaHaloReiniciarTurno = null;
+    }
+
+    private void OnTurnoCerradoDesdeEVE(string motivo)
+    {
+        RobotManagerEVE eve = ResolverRobotManagerEVE();
+        bool mantenerModal = eve != null && (eve.turnoEnFaseCritica || eve.operacionDetenidaPorSeguridad);
+        NotificarCierreTurnoEVE(motivo, mantenerModal);
+    }
+
+    private void OnTurnoReiniciadoDesdeEVE()
+    {
+        LimpiarUIAlReiniciarTurno();
+    }
+
+    public void NotificarCierreTurnoEVE(string motivo, bool mantenerModalEmergencia = false)
+    {
+        MostrarPopUpCierreTurno(motivo);
+        ActivarIluminacionBotonReiniciarTurno(true);
+        ActualizarEstadoBotonIngestaJSON();
+        ActualizarVisualBotonPausa(false);
+        ActualizarMarcadorNBAHud(true);
+
+        if (mantenerModalEmergencia && panelEmergencia != null && panelEmergencia.activeSelf && panelPopupSLA != null)
+        {
+            panelPopupSLA.transform.SetAsLastSibling();
+        }
+    }
+
+    public void OnClickReiniciarTurno()
+    {
+        if (ultimoFrameReiniciarTurno == Time.frameCount) return;
+        ultimoFrameReiniciarTurno = Time.frameCount;
+
+        RobotManagerEVE eve = ResolverRobotManagerEVE();
+        if (eve != null)
+        {
+            eve.ReiniciarTurnoCompleto();
+        }
+        else
+        {
+            LimpiarUIAlReiniciarTurno();
+        }
+    }
+
+    public void LimpiarUIAlReiniciarTurno()
+    {
+        ActivarIluminacionBotonReiniciarTurno(false);
+        CerrarPopUpEjecutivoSLA();
+        MostrarEmergencia(false);
+        LimpiarHistorialBuzonSupervisor();
+        historialEventosTurnoCompleto.Clear();
+
+        if (panelPopupCapacidad != null)
+        {
+            panelPopupCapacidad.SetActive(false);
+        }
+
+        if (rutinaDestelloAMR01 != null) { StopCoroutine(rutinaDestelloAMR01); rutinaDestelloAMR01 = null; }
+        if (rutinaDestelloAMR02 != null) { StopCoroutine(rutinaDestelloAMR02); rutinaDestelloAMR02 = null; }
+        if (rutinaDestelloAMR03 != null) { StopCoroutine(rutinaDestelloAMR03); rutinaDestelloAMR03 = null; }
+        if (rutinaDestelloTerminal != null) { StopCoroutine(rutinaDestelloTerminal); rutinaDestelloTerminal = null; }
+        if (imgFilaAMR01 != null) imgFilaAMR01.color = ColorBaseFilaAMR;
+        if (imgFilaAMR02 != null) imgFilaAMR02.color = ColorBaseFilaAMR;
+        if (imgFilaAMR03 != null) imgFilaAMR03.color = ColorBaseFilaAMR;
+        if (imgPanelTerminalEVE != null) imgPanelTerminalEVE.color = ColorBaseTerminalEVE;
+
+        logQueue.Clear();
+        stringBuilderLog.Clear();
+        autoScrollTerminalEVE = true;
+        ActualizarVisual();
+        if (scrollTerminalEVE != null)
+        {
+            actualizandoScrollTerminalInterno = true;
+            scrollTerminalEVE.verticalNormalizedPosition = 0f;
+            actualizandoScrollTerminalInterno = false;
+        }
+
+        modoBancaAMR01 = false;
+        modoBancaAMR02 = false;
+        modoBancaAMR03 = false;
+        ActualizarBateria("AMR-01", 0.80f, RobotAMR.EstadoRobot.Inactivo);
+        ActualizarBateria("AMR-02", 0.80f, RobotAMR.EstadoRobot.Inactivo);
+        ActualizarBateria("AMR-03", 0.80f, RobotAMR.EstadoRobot.Inactivo);
+        ConfigurarReservaAMR02(false);
+        ConfigurarEstadoSoporteAMR03(false);
+        ActualizarEstadoDronSoporte(DronMantenimiento.EstadoOperativoDron.EnBase, "EN BASE (STANDBY)");
+        ActualizarVisualBotonPausa(false);
+        ActualizarVisualControlesPlantaSCADA();
+        ultimoEstadoBtnJsonDisponible = null;
+        ActualizarEstadoBotonIngestaJSON();
+        ultimaClaveMarcadorNBA = string.Empty;
+        ultimaHoraBannerRegistrada = string.Empty;
+        ActualizarMarcadorNBAHud(true);
     }
 
     public void ConfigurarBotonIngestaJSON()
