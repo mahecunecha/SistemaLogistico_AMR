@@ -48,6 +48,23 @@ public class DronMantenimiento : MonoBehaviour
     public event Action<EstadoOperativoDron, string> OnEstadoDronCambiado;
     private bool estadoLedSuccionActivo = false;
 
+    public int ConteoDespejesPasilloTurno { get; private set; } = 0;
+    public int ConteoRescatesAMRTurno { get; private set; } = 0;
+    public int ConteoTrasladosZonaTecnicaTurno { get; private set; } = 0;
+    public int TotalIntervencionesTurno => ConteoDespejesPasilloTurno + ConteoRescatesAMRTurno + ConteoTrasladosZonaTecnicaTurno;
+    public float TiempoTotalVueloTurnoSeg { get; private set; } = 0f;
+
+    void Update()
+    {
+        if (!Application.isPlaying) return;
+        RobotManagerEVE eve = RobotManagerEVE.Instance;
+        if (eve != null && eve.turnoIniciado && !eve.SimulacionPausada &&
+            (ocupado || estadoOperativoActual != EstadoOperativoDron.EnBase))
+        {
+            TiempoTotalVueloTurnoSeg += Time.deltaTime;
+        }
+    }
+
     private void ActualizarEstadoOperativo(EstadoOperativoDron nuevoEstado, string descripcion)
     {
         estadoOperativoActual = nuevoEstado;
@@ -75,6 +92,10 @@ public class DronMantenimiento : MonoBehaviour
 
         tieneCargaAcoplada = false;
         estadoLedSuccionActivo = false;
+        ConteoDespejesPasilloTurno = 0;
+        ConteoRescatesAMRTurno = 0;
+        ConteoTrasladosZonaTecnicaTurno = 0;
+        TiempoTotalVueloTurnoSeg = 0f;
         AplicarExtensionChupa(0.20f);
         ConfigurarEstadoLedSuccion(false);
         ActualizarEstadoOperativo(EstadoOperativoDron.EnBase, "EN BASE (STANDBY)");
@@ -88,6 +109,10 @@ public class DronMantenimiento : MonoBehaviour
         ocupado = false;
         tieneCargaAcoplada = false;
         estadoLedSuccionActivo = false;
+        ConteoDespejesPasilloTurno = 0;
+        ConteoRescatesAMRTurno = 0;
+        ConteoTrasladosZonaTecnicaTurno = 0;
+        TiempoTotalVueloTurnoSeg = 0f;
         AplicarExtensionChupa(0.20f);
         ConfigurarEstadoLedSuccion(false);
         ActualizarEstadoOperativo(EstadoOperativoDron.EnBase, "EN BASE (STANDBY)");
@@ -356,6 +381,7 @@ public class DronMantenimiento : MonoBehaviour
         if (obstaculo == null) yield break;
 
         ocupado = true;
+        ConteoDespejesPasilloTurno++;
         ActualizarEstadoOperativo(EstadoOperativoDron.DespejandoPasillo, "DESPEJANDO PASILLO (ISO)");
         tieneCargaAcoplada = false;
         ConfigurarEstadoLedSuccion(false);
@@ -562,10 +588,12 @@ public class DronMantenimiento : MonoBehaviour
         ocupado = true;
         if (esTrasladoZonaTecnica || amrApagado.estadoActual == RobotAMR.EstadoRobot.FueraDeServicio_Danado)
         {
+            ConteoTrasladosZonaTecnicaTurno++;
             ActualizarEstadoOperativo(EstadoOperativoDron.TrasladandoAZonaTecnica, $"TRASLADANDO {amrApagado.idRobot} A ZONA TÉCNICA");
         }
         else
         {
+            ConteoRescatesAMRTurno++;
             ActualizarEstadoOperativo(EstadoOperativoDron.RescatandoAMR, $"RESCATANDO {amrApagado.idRobot} AL PAD");
         }
         tieneCargaAcoplada = false;

@@ -27,7 +27,7 @@ namespace ProyectoBodega.Tests.EditMode
             GameObject go = new GameObject("Test_RobotManagerEVE_SLA");
             objetosTemporales.Add(go);
             RobotManagerEVE eve = go.AddComponent<RobotManagerEVE>();
-            eve.horaTurnoActual = 3.0f;
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f);
             eve.palletsEnColaWMS = 0;
             eve.flotaEscaladaDual = false;
             return eve;
@@ -64,21 +64,22 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.IsFalse(eve30.flotaEscaladaDual);
             Assert.AreEqual(1, eve30.UltimaEvaluacionSLA.AMRRequeridos);
 
-            RobotManagerEVE eve260 = CrearEVE();
-            eve260.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-ERP-260", 260));
-            Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve260.UltimaEvaluacionSLA.Decision);
-            Assert.AreEqual(260, eve260.palletsEnColaWMS);
-            Assert.IsTrue(eve260.flotaEscaladaDual);
-            Assert.AreEqual(2, eve260.UltimaEvaluacionSLA.AMRRequeridos);
+            // Con 5.0h restantes y tasa física 16.2/32.4 pal/h: techo 1 AMR = 81 pal, techo 2 AMRs = 162 pal
+            RobotManagerEVE eve120 = CrearEVE();
+            eve120.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-ERP-120", 120));
+            Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve120.UltimaEvaluacionSLA.Decision);
+            Assert.AreEqual(120, eve120.palletsEnColaWMS);
+            Assert.IsTrue(eve120.flotaEscaladaDual);
+            Assert.AreEqual(2, eve120.UltimaEvaluacionSLA.AMRRequeridos);
 
             RobotManagerEVE eve450 = CrearEVE();
             eve450.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-ERP-450", 450));
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Rechazado, eve450.UltimaEvaluacionSLA.Decision);
             Assert.AreEqual(0, eve450.palletsEnColaWMS);
             Assert.IsFalse(eve450.flotaEscaladaDual);
-            Assert.AreEqual(3, eve450.UltimaEvaluacionSLA.AMRRequeridos);
+            Assert.AreEqual(6, eve450.UltimaEvaluacionSLA.AMRRequeridos);
             Assert.IsNotEmpty(eve450.UltimaEvaluacionSLA.FeedbackTecnico);
-            StringAssert.Contains("3 AMRs en piso", eve450.UltimaEvaluacionSLA.FeedbackTecnico);
+            StringAssert.Contains("6 AMRs en piso", eve450.UltimaEvaluacionSLA.FeedbackTecnico);
         }
 
         [Test]
@@ -91,14 +92,14 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.AreEqual(30, eve.palletsEnColaWMS);
             Assert.IsFalse(eve.flotaEscaladaDual);
 
-            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-2", 260));
+            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-2", 100));
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve.UltimaEvaluacionSLA.Decision);
-            Assert.AreEqual(290, eve.palletsEnColaWMS);
+            Assert.AreEqual(130, eve.palletsEnColaWMS);
             Assert.IsTrue(eve.flotaEscaladaDual);
 
-            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-3", 200));
+            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-3", 50));
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Rechazado, eve.UltimaEvaluacionSLA.Decision);
-            Assert.AreEqual(290, eve.palletsEnColaWMS);
+            Assert.AreEqual(130, eve.palletsEnColaWMS);
             Assert.IsTrue(eve.flotaEscaladaDual);
             Assert.IsNotEmpty(eve.UltimaEvaluacionSLA.FeedbackTecnico);
         }
@@ -108,22 +109,22 @@ namespace ProyectoBodega.Tests.EditMode
         {
             var evalInicio = RobotManagerEVE.CalcularEvaluacionSLA(0, 30, 0.0f);
             Assert.AreEqual(8.0f, evalInicio.HorasRestantes, 1e-4f);
-            Assert.AreEqual(320f, evalInicio.Capacidad1AMR, 1e-3f);
-            Assert.AreEqual(640f, evalInicio.Capacidad2AMRs, 1e-3f);
+            Assert.AreEqual(129.6f, evalInicio.Capacidad1AMR, 1e-2f);
+            Assert.AreEqual(259.2f, evalInicio.Capacidad2AMRs, 1e-2f);
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Aprobado1AMR, evalInicio.Decision);
 
             var evalMedia = RobotManagerEVE.CalcularEvaluacionSLA(0, 30, 3.5f);
             Assert.AreEqual(4.5f, evalMedia.HorasRestantes, 1e-4f);
-            Assert.AreEqual(180f, evalMedia.Capacidad1AMR, 1e-3f);
-            Assert.AreEqual(360f, evalMedia.Capacidad2AMRs, 1e-3f);
+            Assert.AreEqual(72.9f, evalMedia.Capacidad1AMR, 1e-2f);
+            Assert.AreEqual(145.8f, evalMedia.Capacidad2AMRs, 1e-2f);
 
-            var evalFinal = RobotManagerEVE.CalcularEvaluacionSLA(0, 30, 7.5f);
+            var evalFinal = RobotManagerEVE.CalcularEvaluacionSLA(0, 12, 7.5f);
             Assert.AreEqual(0.5f, evalFinal.HorasRestantes, 1e-4f);
-            Assert.AreEqual(20f, evalFinal.Capacidad1AMR, 1e-3f);
-            Assert.AreEqual(40f, evalFinal.Capacidad2AMRs, 1e-3f);
+            Assert.AreEqual(8.1f, evalFinal.Capacidad1AMR, 1e-2f);
+            Assert.AreEqual(16.2f, evalFinal.Capacidad2AMRs, 1e-2f);
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, evalFinal.Decision);
 
-            var evalExcedeFinal = RobotManagerEVE.CalcularEvaluacionSLA(0, 50, 7.5f);
+            var evalExcedeFinal = RobotManagerEVE.CalcularEvaluacionSLA(0, 20, 7.5f);
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Rechazado, evalExcedeFinal.Decision);
 
             var evalBloqueoSoporte = RobotManagerEVE.CalcularEvaluacionSLA(
@@ -237,7 +238,7 @@ namespace ProyectoBodega.Tests.EditMode
             GameObject goEve = new GameObject("Test_EVE_2AMRs");
             objetosTemporales.Add(goEve);
             RobotManagerEVE eve = goEve.AddComponent<RobotManagerEVE>();
-            eve.horaTurnoActual = 3.0f; // Restan 5.0h -> 2 AMRs = 400 pallets (sin restar el 2o AMR como reserva)
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f); // Restan 5.0h -> 2 AMRs = 162 pallets (sin restar el 2o AMR como reserva)
             eve.palletsEnColaWMS = 0;
             eve.flotaEscaladaDual = false;
 
@@ -262,34 +263,34 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.IsFalse(tieneSoporteDedicado);
             Assert.IsFalse(eve.admisionNuevosPedidosBloqueada);
 
-            // Con 260 pallets (> 200 de 1 AMR, <= 400 de 2 AMRs) debe aprobar con capacidad real de 2 AMRs
-            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-2AMR-260", 260));
+            // Con 120 pallets (> 81 de 1 AMR, <= 162 de 2 AMRs) debe aprobar con capacidad real de 2 AMRs
+            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-2AMR-120", 120));
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve.UltimaEvaluacionSLA.Decision);
-            Assert.AreEqual(400f, eve.UltimaEvaluacionSLA.Capacidad2AMRs, 1e-2f);
-            Assert.AreEqual(260, eve.palletsEnColaWMS);
+            Assert.AreEqual(162f, eve.UltimaEvaluacionSLA.Capacidad2AMRs, 1e-2f);
+            Assert.AreEqual(120, eve.palletsEnColaWMS);
         }
 
         [Test]
         public void CapacidadDisponibleYRechazoJSON_ActualizaCupoYDetallePesoTiempoBuzon()
         {
             RobotManagerEVE eve = CrearEVE();
-            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f); // Restan 5.0h -> techo 400 pallets
-            eve.palletsEnColaWMS = 100;
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f); // Restan 5.0h -> techo 162 pallets
+            eve.palletsEnColaWMS = 50;
 
             bool puede = eve.PuedeRecibirNuevosPedidos(out int cupoDisponible, out _);
             Assert.IsTrue(puede);
-            Assert.AreEqual(300, cupoDisponible);
+            Assert.AreEqual(112, cupoDisponible);
 
-            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-EXCESO", 320));
+            eve.EvaluarIngestaAutonoma(CrearManifiestoLote("LOTE-EXCESO", 130));
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Rechazado, eve.UltimaEvaluacionSLA.Decision);
-            Assert.AreEqual(300, eve.UltimaEvaluacionSLA.CupoDisponibleActual);
-            StringAssert.Contains("300 pallets", eve.UltimaEvaluacionSLA.FeedbackTecnico);
+            Assert.AreEqual(112, eve.UltimaEvaluacionSLA.CupoDisponibleActual);
+            StringAssert.Contains("112 pallets", eve.UltimaEvaluacionSLA.FeedbackTecnico);
             StringAssert.Contains("850–1250 kg", eve.UltimaEvaluacionSLA.FeedbackTecnico);
             StringAssert.Contains("1000 kg", eve.UltimaEvaluacionSLA.FeedbackTecnico);
             StringAssert.Contains("AMRs en piso", eve.UltimaEvaluacionSLA.FeedbackTecnico);
 
             // Saturar la cola al 100% -> cupo = 0 y botón bloqueado
-            eve.palletsEnColaWMS = 400;
+            eve.palletsEnColaWMS = 162;
             Assert.IsFalse(eve.PuedeRecibirNuevosPedidos(out int cupoSaturado, out _));
             Assert.AreEqual(0, cupoSaturado);
 
@@ -356,8 +357,11 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void EficienciaUnitaria_Lote260OCargaPesada1250Kg_ActivaSegundoAMR()
         {
+            // La eficiencia operativa pura no depende del tamaño de la cola, sino del desempeño físico de la máquina;
+            // la presión de cola activa el segundo AMR a través de la holgura SLA.
             float eta1Lote260 = RobotManagerEVE.CalcularEficienciaUnitariaAMR(1000f, 80f, 260, 5.0f, 1);
-            Assert.Less(eta1Lote260, RobotManagerEVE.UmbralEficienciaSegundoAMR);
+            Assert.AreEqual(100.0f, eta1Lote260, 1e-2f);
+            Assert.Less(RobotManagerEVE.CalcularFactorHolguraTemporalSLA(260, 5.0f, 1), RobotManagerEVE.UmbralEficienciaSegundoAMR / 100f);
 
             float eta1Pesado1250 = RobotManagerEVE.CalcularEficienciaUnitariaAMR(1250f, 80f, 30, 5.0f, 1);
             Assert.Less(eta1Pesado1250, RobotManagerEVE.UmbralEficienciaSegundoAMR);
@@ -557,6 +561,348 @@ namespace ProyectoBodega.Tests.EditMode
                 propUi?.SetValue(null, uiPrevia);
                 propTms?.SetValue(null, tmsPrevio);
             }
+        }
+
+        [Test]
+        public void RelojOficialEVE_EsSoloLectura_NoExponeSetterPublico()
+        {
+            var propHora = typeof(RobotManagerEVE).GetProperty("horaTurnoActual");
+            Assert.IsNotNull(propHora);
+            Assert.IsFalse(propHora.CanWrite, "horaTurnoActual en RobotManagerEVE debe ser estrictamente de solo lectura.");
+
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(2.5f);
+            RobotManagerEVE eve = CrearEVE();
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(4.25f);
+            Assert.AreEqual(4.25f, eve.horaTurnoActual, 1e-4f);
+        }
+
+        [Test]
+        public void CierreTurnoEstricto_Solo3Causas_NoCierraPorColaVaciaConBloqueoAdmision_SiCierraCon3MuellesClausurados()
+        {
+            DashboardUI uiPrevia = DashboardUI.Instance;
+            ModuloDespachoTMS tmsPrevio = ModuloDespachoTMS.Instance;
+            var propUi = typeof(DashboardUI).GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var propTms = typeof(ModuloDespachoTMS).GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+
+            try
+            {
+                DashboardUI ui = CrearObjetoTemporal("Test_UI_3Causas").AddComponent<DashboardUI>();
+                propUi?.SetValue(null, ui);
+
+                ModuloDespachoTMS tms = CrearObjetoTemporal("Test_TMS_3Causas").AddComponent<ModuloDespachoTMS>();
+                propTms?.SetValue(null, tms);
+                tms.muelleCamion01 = CrearObjetoTemporal("M1_3C").transform;
+                tms.muelleCamion02 = CrearObjetoTemporal("M2_3C").transform;
+                tms.muelleCamion03 = CrearObjetoTemporal("M3_3C").transform;
+
+                RobotManagerEVE eve = CrearEVE();
+                eve.gestorTMS = tms;
+                RelojSimuladorTurno.EstablecerHoraSimuladorInterno(1.0f);
+
+                RobotAMR r1 = CrearObjetoTemporal("AMR01_3C").AddComponent<RobotAMR>();
+                r1.idRobot = "AMR-01";
+                r1.bateriaActual = 80f;
+                r1.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+                eve.robotAMR_01 = r1;
+
+                eve.IniciarTurno();
+                eve.ActivarBloqueoAdmisionNuevosPedidos("Bloqueo de prueba continuidad");
+                eve.palletsEnColaWMS = 0;
+
+                // Incluso con admisión bloqueada y cola vacía, si queda >= 1 AMR, >= 1 muelle no clausurado y < 8h, NO cierra el turno
+                Assert.IsFalse(eve.EvaluarCierreTurnoSiCorresponde());
+                Assert.IsFalse(eve.turnoCerrado);
+
+                // Clausurar muelles 01 y 02: queda muelle 03 sin clausura -> turno sigue abierto
+                tms.ClausurarMuellePorIncidenteAMR(1, "Falla muelle 01", out _);
+                tms.ClausurarMuellePorIncidenteAMR(2, "Falla muelle 02", out _);
+                Assert.IsFalse(tms.TodosLosMuellesClausuradosPorIncidente());
+                Assert.IsFalse(eve.EvaluarCierreTurnoSiCorresponde());
+                Assert.IsFalse(eve.turnoCerrado);
+
+                // Clausurar muelle 03 (los 3 muelles clausurados por incidente) -> cierre estricto del turno
+                tms.ClausurarMuellePorIncidenteAMR(3, "Falla muelle 03", out _);
+                Assert.IsTrue(tms.TodosLosMuellesClausuradosPorIncidente());
+                Assert.IsTrue(eve.EvaluarCierreTurnoSiCorresponde());
+                Assert.IsTrue(eve.turnoCerrado);
+
+                // El Buzón sigue accesible tras el cierre del turno
+                ui.AbrirVentanaBuzonSupervisor();
+                Assert.IsNotNull(ui.panelBuzonSupervisor);
+                Assert.IsTrue(ui.panelBuzonSupervisor.activeSelf);
+            }
+            finally
+            {
+                propUi?.SetValue(null, uiPrevia);
+                propTms?.SetValue(null, tmsPrevio);
+            }
+        }
+
+        [Test]
+        public void RiesgoSLAColaVsTiempoRestante_EnviaAlertaBuzonSinDetenerTurno()
+        {
+            DashboardUI uiPrevia = DashboardUI.Instance;
+            var propUi = typeof(DashboardUI).GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+
+            try
+            {
+                DashboardUI ui = CrearObjetoTemporal("Test_UI_RiesgoSLA").AddComponent<DashboardUI>();
+                propUi?.SetValue(null, ui);
+
+                RobotManagerEVE eve = CrearEVE();
+                RobotAMR r1 = CrearObjetoTemporal("AMR01_Riesgo").AddComponent<RobotAMR>();
+                r1.idRobot = "AMR-01";
+                r1.bateriaActual = 18.0f;
+                r1.estadoActual = RobotAMR.EstadoRobot.Transportando;
+                eve.robotAMR_01 = r1;
+
+                eve.IniciarTurno();
+                RelojSimuladorTurno.EstablecerHoraSimuladorInterno(7.5f); // 0.5h restantes
+                eve.palletsEnColaWMS = 50; // Excede capacidad restante
+                eve.EvaluarEficienciaOperativaYEscalamiento(null, permitirDespachoInmediato: false);
+                eve.EvaluarRiesgoCumplimientoColaEnTurno();
+
+                Assert.IsFalse(eve.turnoCerrado);
+                Assert.IsFalse(eve.operacionDetenidaPorSeguridad);
+                bool encontroAlertaRiesgo = false;
+                for (int i = 0; i < ui.HistorialFeedbackSupervisor.Count; i++)
+                {
+                    if (ui.HistorialFeedbackSupervisor[i].Contains("[RIESGO SLA"))
+                    {
+                        encontroAlertaRiesgo = true;
+                        break;
+                    }
+                }
+                Assert.IsTrue(encontroAlertaRiesgo);
+            }
+            finally
+            {
+                propUi?.SetValue(null, uiPrevia);
+            }
+        }
+
+        [Test]
+        public void EficienciaFlota_IncluyeAMR03_YMediaPesos1000Kg_YRespetaPesosExplicitos()
+        {
+            // Verificar media exacta de 1000 kg sobre los 6 estratos (con variacionJitter = 0)
+            float sumaPesos = 0f;
+            for (int i = 0; i < 6; i++)
+            {
+                sumaPesos += RobotManagerEVE.GenerarPesoIndustrialPedido(i, 0);
+            }
+            Assert.AreEqual(1000.0f, sumaPesos / 6.0f, 15.0f);
+
+            // Verificar cálculo con AMR-03 activo y pesos explícitos (<1150 kg) respetados
+            RobotManagerEVE eve = CrearEVE();
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
+            eve.IniciarTurno();
+
+            RobotAMR r1 = CrearObjetoTemporal("AMR01_Eff3").AddComponent<RobotAMR>();
+            r1.idRobot = "AMR-01";
+            r1.bateriaActual = 80f;
+            r1.estadoActual = RobotAMR.EstadoRobot.FueraDeServicio_Danado;
+
+            RobotAMR r2 = CrearObjetoTemporal("AMR02_Eff3").AddComponent<RobotAMR>();
+            r2.idRobot = "AMR-02";
+            r2.bateriaActual = 80f;
+            r2.estadoActual = RobotAMR.EstadoRobot.Transportando;
+
+            RobotAMR r3 = CrearObjetoTemporal("AMR03_Eff3").AddComponent<RobotAMR>();
+            r3.idRobot = "AMR-03";
+            r3.bateriaActual = 35f;
+            r3.estadoActual = RobotAMR.EstadoRobot.Transportando;
+
+            eve.robotAMR_01 = r1;
+            eve.robotAMR_02 = r2;
+            eve.robotAMR_03 = r3;
+            eve.flotaEscaladaDual = true;
+            eve.palletsEnColaWMS = 20;
+
+            eve.EvaluarEficienciaOperativaYEscalamiento(new Pedido { id_pallet = "PAL-900", peso_kg = 900f }, permitirDespachoInmediato: false);
+            Assert.Less(eve.EficienciaUnitariaAMR03, eve.EficienciaUnitariaAMR02);
+            Assert.AreEqual((eve.EficienciaUnitariaAMR02 + eve.EficienciaUnitariaAMR03) * 0.5f, eve.EficienciaPromedioDual, 0.1f);
+        }
+
+        [Test]
+        public void BancaReservaSimetrica_NoSueltaCargaYBloqueaDespachoHastaReactivar()
+        {
+            RobotAMR r3 = CrearObjetoTemporal("AMR03_Banca").AddComponent<RobotAMR>();
+            r3.idRobot = "AMR-03";
+            r3.bateriaActual = 80f;
+            r3.estadoActual = RobotAMR.EstadoRobot.Transportando;
+
+            // Al programar retiro a banca durante una entrega en curso, no suelta la carga ni pasa a Inactivo prematuramente
+            r3.ProgramarRetiroABancaPostEntrega(new Vector3(12f, 0f, -54f));
+            Assert.IsTrue(r3.RetiroABancaPendientePostEntrega);
+            Assert.IsTrue(r3.EnReservaBanca);
+            Assert.AreEqual(RobotAMR.EstadoRobot.Transportando, r3.estadoActual);
+
+            // Unidad en banca (Inactivo) rechaza nuevas asignaciones mientras esté en banca
+            r3.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            r3.EnviarABancaReserva(new Vector3(12f, 0f, -54f));
+            Assert.IsTrue(r3.EnReservaBanca);
+            Assert.IsFalse(r3.RetiroABancaPendientePostEntrega);
+            GameObject rack = CrearObjetoTemporal("Rack_Banca_Test");
+            r3.AsignarMision(new Pedido { id_pallet = "PAL-NO-BANCA", peso_kg = 1000f, coordenada_bodega = "P1-C1-F1" }, rack.transform, 0);
+            Assert.AreEqual(RobotAMR.EstadoRobot.Inactivo, r3.estadoActual);
+
+            // Reactivación simétrica habilita nuevamente la unidad para despacho
+            r3.ReactivarDesdeBancaReserva();
+            Assert.IsFalse(r3.EnReservaBanca);
+            Assert.IsFalse(r3.RetornandoABanca);
+        }
+
+        [Test]
+        public void MicroEsperaMenor5Segundos_NoDisparaAlerta78AlBuzon()
+        {
+            DashboardUI uiPrevia = DashboardUI.Instance;
+            var propUi = typeof(DashboardUI).GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var metodoPrivadoEval = typeof(RobotManagerEVE).GetMethod(
+                "EvaluarEficienciaOperativaYEscalamiento",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+                null,
+                new[] { typeof(Pedido), typeof(bool), typeof(bool) },
+                null);
+            Assert.IsNotNull(metodoPrivadoEval);
+
+            try
+            {
+                DashboardUI ui = CrearObjetoTemporal("Test_UI_MicroEspera").AddComponent<DashboardUI>();
+                propUi?.SetValue(null, ui);
+
+                RobotManagerEVE eve = CrearEVE();
+                RelojSimuladorTurno.EstablecerHoraSimuladorInterno(1.0f);
+                eve.turnoIniciado = true;
+                eve.ReiniciarContadoresIncidentesTurno();
+                eve.flotaEscaladaDual = true;
+                eve.palletsEnColaWMS = 20;
+
+                RobotAMR r1 = CrearObjetoTemporal("AMR01_ME").AddComponent<RobotAMR>();
+                r1.idRobot = "AMR-01";
+                r1.bateriaActual = 80f;
+                r1.estadoActual = RobotAMR.EstadoRobot.Transportando;
+
+                RobotAMR r2 = CrearObjetoTemporal("AMR02_ME").AddComponent<RobotAMR>();
+                r2.idRobot = "AMR-02";
+                r2.bateriaActual = 80f;
+                r2.estadoActual = RobotAMR.EstadoRobot.Interrumpido; // simula parada transitoria < 5s
+
+                eve.robotAMR_01 = r1;
+                eve.robotAMR_02 = r2;
+
+                // En micro-esperas (< 5s), r2 aún conserva eficiencia alta vía EWMA y el buzón NO recibe falsas alarmas < 78%
+                for (int i = 0; i < 3; i++)
+                {
+                    metodoPrivadoEval.Invoke(eve, new object[] { null, false, true });
+                }
+
+                Assert.AreEqual(0, ui.HistorialFeedbackSupervisor.Count, "Una micro-espera < 5s o caída no sostenida (< 6s) no debe disparar alerta al Buzón.");
+
+                // Diagnóstico explícito de causa operativa cuando existe espera sostenida (> 5s)
+                string motivoConEspera = RobotManagerEVE.ConstruirMotivoCaidaEficienciaDual(
+                    1000f, 80f, false, 1000f, 80f, false, 20, 7.0f, blq1: false, blq2: true);
+                StringAssert.Contains("espera operativa sostenida", motivoConEspera);
+                StringAssert.DoesNotContain("alta presión de cola", motivoConEspera);
+            }
+            finally
+            {
+                propUi?.SetValue(null, uiPrevia);
+            }
+        }
+
+        [Test]
+        public void PredictibilidadSLA_IndependienteDeEficienciaOperativa_CalculaViableAjustadoYRiesgo()
+        {
+            RobotManagerEVE eve = CrearEVE();
+            RobotAMR r1 = CrearObjetoTemporal("AMR01_Pred").AddComponent<RobotAMR>();
+            r1.idRobot = "AMR-01";
+            r1.bateriaActual = 80f;
+            r1.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            eve.robotAMR_01 = r1;
+
+            eve.IniciarTurno();
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(7.0f); // Resta 1.00h exacto, tasa nominal física 1 AMR = 16.2 pal/h
+
+            // 1) Standby (0 pallets)
+            eve.palletsEnColaWMS = 0;
+            eve.EvaluarEficienciaOperativaYEscalamiento(null, permitirDespachoInmediato: false);
+            Assert.AreEqual(RobotManagerEVE.EstadoPredictibilidadSLA.Standby, eve.PredictibilidadSLATurno);
+            Assert.AreEqual("STANDBY • 0 PAL", eve.ResumenPredictibilidadSLACorto);
+
+            // 2) Viable (8 pallets / 16.2 pal/h = 0.4938h <= 0.85h) mientras eficiencia operativa = 100%
+            eve.palletsEnColaWMS = 8;
+            eve.EvaluarEficienciaOperativaYEscalamiento(null, permitirDespachoInmediato: false);
+            Assert.AreEqual(100.0f, eve.EficienciaOperativaFlotaActiva, 1e-2f);
+            Assert.AreEqual(RobotManagerEVE.TasaNominalFisica1AMR, eve.TasaRealFlotaPalHora, 1e-2f);
+            Assert.AreEqual(8f / RobotManagerEVE.TasaNominalFisica1AMR, eve.ETAColaTurnoHoras, 1e-2f);
+            Assert.AreEqual(RobotManagerEVE.EstadoPredictibilidadSLA.Viable, eve.PredictibilidadSLATurno);
+            StringAssert.Contains("SLA OK", eve.ResumenPredictibilidadSLACorto);
+
+            // 3) Ajustado (15 pallets / 16.2 pal/h = 0.9259h en (0.85h..1.00h]) mientras eficiencia operativa sigue en 100%
+            eve.palletsEnColaWMS = 15;
+            eve.EvaluarEficienciaOperativaYEscalamiento(null, permitirDespachoInmediato: false);
+            Assert.AreEqual(100.0f, eve.EficienciaOperativaFlotaActiva, 1e-2f);
+            Assert.AreEqual(RobotManagerEVE.EstadoPredictibilidadSLA.Ajustado, eve.PredictibilidadSLATurno);
+            StringAssert.Contains("AJUST.", eve.ResumenPredictibilidadSLACorto);
+
+            // 4) En Riesgo (20 pallets / 16.2 pal/h = 1.2346h > 1.00h) con eficiencia operativa intacta en 100%
+            eve.palletsEnColaWMS = 20;
+            eve.EvaluarEficienciaOperativaYEscalamiento(null, permitirDespachoInmediato: false);
+            Assert.AreEqual(100.0f, eve.EficienciaOperativaFlotaActiva, 1e-2f);
+            Assert.AreEqual(RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo, eve.PredictibilidadSLATurno);
+            Assert.Less(eve.MargenSLATurnoHoras, 0f);
+            StringAssert.Contains("RIESGO", eve.ResumenPredictibilidadSLACorto);
+        }
+
+        [Test]
+        public void ETA_ContinuoYBayesiano_DescuentaEnTiempoRealYConvergeConMuestrasEmpiricas()
+        {
+            RobotManagerEVE eve = CrearEVE();
+            RobotAMR r1 = CrearObjetoTemporal("AMR01_Bayes").AddComponent<RobotAMR>();
+            r1.idRobot = "AMR-01";
+            r1.bateriaActual = 80f;
+            r1.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            eve.robotAMR_01 = r1;
+
+            GameObject goMuelle = CrearObjetoTemporal("Muelle_Test_ETA");
+            goMuelle.transform.position = new Vector3(37.03f, 1.75f, 4.05f);
+            r1.zonaTransferencia = goMuelle.transform;
+
+            eve.IniciarTurno();
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
+            eve.palletsEnColaWMS = 30;
+            eve.flotaEscaladaDual = false;
+
+            // 1) ETA inicial de 30 pallets con 0 muestras empíricas -> 30 / 16.2 = 1.8519h (~01:52)
+            eve.ActualizarPredictibilidadSLATurno();
+            Assert.AreEqual(RobotManagerEVE.TasaNominalFisica1AMR, eve.TasaRealFlotaPalHora, 1e-2f);
+            Assert.AreEqual(30f / RobotManagerEVE.TasaNominalFisica1AMR, eve.ETAColaTurnoHoras, 1e-3f);
+            Assert.AreEqual("01:52", RobotManagerEVE.FormatearDuracionHM(eve.ETAColaTurnoHoras));
+
+            // 2) Mezcla bayesiana (m=3) tras 3 ciclos empíricos de 240s sin doble división por eficiencia
+            r1.MetricasTurno.RegistrarEntrega(1000f, 240.0f);
+            r1.MetricasTurno.RegistrarEntrega(1000f, 240.0f);
+            r1.MetricasTurno.RegistrarEntrega(1000f, 240.0f);
+
+            float tCicloEff = eve.CalcularTiempoCicloEfectivoSeg(out int muestras);
+            float tCicloEsperado = ((3.0f * (3600.0f / RobotManagerEVE.TasaNominalFisica1AMR)) + (3.0f * 240.0f)) / 6.0f;
+            Assert.AreEqual(3, muestras);
+            Assert.AreEqual(tCicloEsperado, tCicloEff, 1e-2f);
+
+            eve.ActualizarPredictibilidadSLATurno();
+            Assert.AreEqual(3600.0f / tCicloEsperado, eve.TasaRealFlotaPalHora, 1e-2f);
+
+            // 3) Descuento continuo segundo a segundo durante tramo Transportando en vuelo
+            r1.estadoActual = RobotAMR.EstadoRobot.Transportando;
+            r1.transform.position = new Vector3(37.03f, 0.25f, -34.0f);
+            eve.ActualizarPredictibilidadSLATurno();
+            float etaLejos = eve.ETAColaTurnoHoras;
+
+            r1.transform.position = new Vector3(37.03f, 0.25f, -15.5f);
+            eve.ActualizarPredictibilidadSLATurno();
+            float etaCerca = eve.ETAColaTurnoHoras;
+
+            Assert.Less(etaCerca, etaLejos);
         }
 
         private GameObject CrearObjetoTemporal(string nombre)

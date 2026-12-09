@@ -139,8 +139,9 @@ namespace ProyectoBodega.Tests.EditMode
         }
 
         [Test]
-        public void PrioridadSinSesgoBateriaBajo20_CargadoTienePrioridadSobreDescargado()
+        public void PrioridadBateriaBajo20CedeASano_YSanosMantienenPrioridadPorCarga()
         {
+            // Caso A: Restricción < 20% SoC cede paso a AMR sano con mayor SoC aunque el restringido vaya cargado
             amr.idRobot = "AMR-01";
             amr.bateriaActual = 80.0f;
             amr.estadoActual = RobotAMR.EstadoRobot.En_Transito;
@@ -149,18 +150,23 @@ namespace ProyectoBodega.Tests.EditMode
             GameObject goAmr2 = CrearObjetoTemporal("Test_RobotAMR_02");
             RobotAMR amr2 = goAmr2.AddComponent<RobotAMR>();
             amr2.idRobot = "AMR-02";
-            amr2.bateriaActual = 18.0f; // < 20% conserva reducción de potencia/velocidad, pero NO cede prioridad por batería
+            amr2.bateriaActual = 18.0f;
             amr2.estadoActual = RobotAMR.EstadoRobot.Transportando;
             amr2.transform.position = new Vector3(10f, 0f, -20f);
 
             Assert.IsTrue(amr2.EnPotenciaReducidaBateria);
             Assert.IsFalse(amr.EnPotenciaReducidaBateria);
+            Assert.IsTrue(amr2.DebeCederPasoA(amr));
+            Assert.IsFalse(amr.DebeCederPasoA(amr2));
+
+            // Caso B: Cuando ambos AMR están sanos (80% SoC), cargado (Transportando) tiene prioridad sobre descargado
+            amr2.bateriaActual = 80.0f;
             Assert.AreEqual(8, amr2.ObtenerPrioridadVDA(amr2));
             Assert.AreEqual(5, amr.ObtenerPrioridadVDA(amr));
             Assert.IsFalse(amr2.DebeCederPasoA(amr));
             Assert.IsTrue(amr.DebeCederPasoA(amr2));
 
-            // Cargado (Transportando) también tiene prioridad sobre Recargando sin importar batería ni índice
+            // Cargado (Transportando) también tiene prioridad sobre Recargando cuando ambos están sanos
             amr.estadoActual = RobotAMR.EstadoRobot.Recargando;
             Assert.AreEqual(5, amr.ObtenerPrioridadVDA(amr));
             Assert.IsFalse(amr2.DebeCederPasoA(amr));
@@ -184,7 +190,7 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void PrioridadMismaCarga_AdelanteTienePrioridadSobreAtrasSinBloqueoEstatico()
         {
-            // Caso 1: Ambos cargados (Transportando), el de adelante tiene < 20% e índice mayor -> mantiene prioridad
+            // Caso 1: Ambos sanos cargados (Transportando) -> gana quien va adelante sin frenar al líder
             amr.idRobot = "AMR-01";
             amr.bateriaActual = 80.0f;
             amr.estadoActual = RobotAMR.EstadoRobot.Transportando;
@@ -194,7 +200,7 @@ namespace ProyectoBodega.Tests.EditMode
             GameObject goAmr2 = CrearObjetoTemporal("Test_RobotAMR_02");
             RobotAMR amr2 = goAmr2.AddComponent<RobotAMR>();
             amr2.idRobot = "AMR-02";
-            amr2.bateriaActual = 18.0f;
+            amr2.bateriaActual = 80.0f;
             amr2.estadoActual = RobotAMR.EstadoRobot.Transportando;
             amr2.transform.position = new Vector3(10f, 0f, -20.0f);
             amr2.transform.rotation = Quaternion.identity;
@@ -209,7 +215,7 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.IsFalse(amr2.DebeCederPasoA(amr));
             Assert.IsTrue(amr.DebeCederPasoA(amr2));
 
-            // Incluso a dist < 1.35m (1.10m), el líder NO frena en seco y el seguidor sí guarda distancia
+            // Incluso a dist < 1.35m (1.10m), el líder sano NO frena en seco y el seguidor sí guarda distancia
             bool liderFrena = RobotAMR.EvaluarConflictoBurbujaVDA(
                 new Vector2(10f, -20.0f), new Vector2(0f, 1f),
                 new Vector2(10f, -21.1f), new Vector2(0f, 1f),
@@ -228,7 +234,20 @@ namespace ProyectoBodega.Tests.EditMode
                 2.80f);
             Assert.IsFalse(seguidorSigueBloqueado);
 
-            // Caso 2: Ambos descargados (Recargando adelante vs En_Transito atrás) -> gana quien va adelante
+            // Caso 1b: Si el AMR de adelante opera < 20% SoC y un AMR sano se acerca por detrás,
+            // el < 20% cede el paso incluso ante acercamiento trasero para permitir sobrepaso.
+            amr2.bateriaActual = 18.0f;
+            bool restringidoDetectaAtras = RobotAMR.EvaluarConflictoBurbujaVDA(
+                new Vector2(10f, -20.0f), new Vector2(0f, 1f),
+                new Vector2(10f, -21.5f), new Vector2(0f, 1f),
+                2.50f,
+                yoRestringidoCedeInclusoAtras: true);
+            Assert.IsTrue(restringidoDetectaAtras);
+            Assert.IsTrue(amr2.DebeCederPasoA(amr));
+            Assert.IsFalse(amr.DebeCederPasoA(amr2));
+            amr2.bateriaActual = 80.0f;
+
+            // Caso 2: Ambos sanos descargados (Recargando adelante vs En_Transito atrás) -> gana quien va adelante
             amr.estadoActual = RobotAMR.EstadoRobot.En_Transito;
             amr2.estadoActual = RobotAMR.EstadoRobot.Recargando;
             Assert.AreEqual(amr.ObtenerPrioridadVDA(amr), amr2.ObtenerPrioridadVDA(amr2));

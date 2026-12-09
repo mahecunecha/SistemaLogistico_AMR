@@ -72,10 +72,65 @@ public class ModuloDespachoTMS : MonoBehaviour
         public string Producto;
         public string SKU;
         public float PesoKg;
+        public string IdRobot;
+        public string CoordenadaOrigen;
+        public string EstanteOrigen;
+        public string IdLote;
+        public int IdCamionSecuencial;
+        public string HoraDespachoTurno;
+        public float TiempoCicloRealSeg;
+        public float TiempoCicloTeoricoSeg;
+        public float TiempoEsperaCicloSeg;
+        public float BateriaAlEntregarPct;
+        public float EficienciaAlEntregarPct;
     }
 
     private readonly List<RegistroEstibaTurno> historialEstibasTurno = new List<RegistroEstibaTurno>();
     public IReadOnlyList<RegistroEstibaTurno> HistorialEstibasTurno => historialEstibasTurno;
+
+    public int TotalCamionesDespachadosTurno { get; private set; } = 0;
+    public int TotalConvoyesRenovadosTurno { get; private set; } = 0;
+    public float PesoTotalDespachadoTurnoKg { get; private set; } = 0f;
+    public int TotalClausurasMuelleTurno { get; private set; } = 0;
+    public int TotalInspeccionesHumanasTurno { get; private set; } = 0;
+
+    private readonly float[] tiempoClausuradoMuelleSeg = new float[4];
+    private readonly float[] tiempoInspeccionMuelleSeg = new float[4];
+    private readonly int[] idCamionSecuencialPorMuelle = new int[] { 0, 1, 2, 3 };
+    private int siguienteIdCamionSecuencial = 4;
+
+    public float ObtenerTiempoClausuraMuelleSeg(int numeroCamion)
+    {
+        return (numeroCamion >= 1 && numeroCamion <= 3) ? tiempoClausuradoMuelleSeg[numeroCamion] : 0f;
+    }
+
+    public float ObtenerTiempoInspeccionMuelleSeg(int numeroCamion)
+    {
+        return (numeroCamion >= 1 && numeroCamion <= 3) ? tiempoInspeccionMuelleSeg[numeroCamion] : 0f;
+    }
+
+    public float TotalTiempoMuellesClausuradosSeg =>
+        tiempoClausuradoMuelleSeg[1] + tiempoClausuradoMuelleSeg[2] + tiempoClausuradoMuelleSeg[3];
+
+    public int ObtenerIdCamionSecuencialActual(int numeroCamion)
+    {
+        return (numeroCamion >= 1 && numeroCamion <= 3) ? idCamionSecuencialPorMuelle[numeroCamion] : 0;
+    }
+
+    public static string ResolverEstanteDesdeCoordenada(string coordenada)
+    {
+        if (string.IsNullOrEmpty(coordenada)) return "SIN_ESTANTE";
+        string c = coordenada.Trim().ToUpperInvariant();
+        if (c.StartsWith("E") && c.Length >= 2 && char.IsDigit(c[1]))
+        {
+            return c.Substring(0, 2);
+        }
+        if (c.StartsWith("P"))
+        {
+            return "E2"; // Coordenada legacy P1-C1-F1 pertenece a Estante E2 / Heroe
+        }
+        return "OTRO";
+    }
 
     public Stack<Pedido> MatrizLIFOCamion1 => matrizLIFOCamion1;
     public Stack<Pedido> MatrizLIFOCamion2 => matrizLIFOCamion2;
@@ -164,6 +219,32 @@ public class ModuloDespachoTMS : MonoBehaviour
     public bool TieneAlgunMuelleAbierto()
     {
         return EstaMuelleAbiertoParaEntrega(1) || EstaMuelleAbiertoParaEntrega(2) || EstaMuelleAbiertoParaEntrega(3);
+    }
+
+    public int ContarMuellesNoClausuradosPorIncidente()
+    {
+        int operativos = 0;
+        for (int i = 1; i <= 3; i++)
+        {
+            if (!muelleClausuradoPorIncidente[i])
+                operativos++;
+        }
+        return operativos;
+    }
+
+    public bool TodosLosMuellesClausuradosPorIncidente()
+    {
+        return ContarMuellesNoClausuradosPorIncidente() == 0;
+    }
+
+    public bool TieneAlgunMuelleOperativoSinBloqueoHumano()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            if (!muelleClausuradoPorIncidente[i] && !inspeccionHumanaEnCurso[i])
+                return true;
+        }
+        return false;
     }
 
     public void EstablecerCamionSellado(int numeroCamion, bool sellado)
@@ -383,10 +464,42 @@ public class ModuloDespachoTMS : MonoBehaviour
         alertaTodosMuellesCerradosBuzonActiva = false;
         reinicioConvoyEnCurso = false;
         camionTurnoActual = 1;
+        TotalCamionesDespachadosTurno = 0;
+        TotalConvoyesRenovadosTurno = 0;
+        PesoTotalDespachadoTurnoKg = 0f;
+        TotalClausurasMuelleTurno = 0;
+        TotalInspeccionesHumanasTurno = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            tiempoClausuradoMuelleSeg[i] = 0f;
+            tiempoInspeccionMuelleSeg[i] = 0f;
+            idCamionSecuencialPorMuelle[i] = i;
+        }
+        siguienteIdCamionSecuencial = 4;
 
         for (int i = 1; i <= 3; i++)
         {
             OnEstadoClausuraMuelleCambiado?.Invoke(i, false, string.Empty);
+        }
+    }
+
+    void Update()
+    {
+        if (!Application.isPlaying) return;
+        RobotManagerEVE eve = RobotManagerEVE.Instance;
+        if (eve == null || !eve.turnoIniciado || eve.SimulacionPausada || eve.turnoCerrado) return;
+
+        float dt = Time.deltaTime;
+        for (int i = 1; i <= 3; i++)
+        {
+            if (muelleClausuradoPorIncidente[i])
+            {
+                tiempoClausuradoMuelleSeg[i] += dt;
+            }
+            if (inspeccionHumanaEnCurso[i])
+            {
+                tiempoInspeccionMuelleSeg[i] += dt;
+            }
         }
     }
 
@@ -553,17 +666,27 @@ public class ModuloDespachoTMS : MonoBehaviour
 
         if (flancoClausura)
         {
+            TotalClausurasMuelleTurno++;
             string hora = RelojSimuladorTurno.HoraActualFormateada;
+            GestorAudioSCADA.Instance?.ActivarAlarmaSonoraFabrica(
+                $"Incidente Muelle 0{numeroCamionBloqueado}: {motivoClausuraMuelle[numeroCamionBloqueado]}");
+
             if (siguienteCamionOperativo > 0)
             {
                 DashboardUI.Instance?.RegistrarFeedbackSupervisor(
                     $"[CONTINGENCIA MUELLE 0{numeroCamionBloqueado} — {hora}]: {motivoClausuraMuelle[numeroCamionBloqueado]}. Operación reasignada automáticamente a Muelle_Camion_0{siguienteCamionOperativo} preservando continuidad del turno.");
             }
+            else if (TodosLosMuellesClausuradosPorIncidente())
+            {
+                alertaTodosMuellesCerradosBuzonActiva = true;
+                DashboardUI.Instance?.RegistrarFeedbackSupervisor(
+                    $"[BLOQUEO TOTAL DE MUELLES (01-03) — {hora}]: Todos los muelles quedaron clausurados por incidente ({motivoClausuraMuelle[numeroCamionBloqueado]}). Cierre total de despacho.");
+            }
             else
             {
                 alertaTodosMuellesCerradosBuzonActiva = true;
                 DashboardUI.Instance?.RegistrarFeedbackSupervisor(
-                    $"[BLOQUEO TOTAL DE MUELLES (01-03) — {hora}]: {motivoClausuraMuelle[numeroCamionBloqueado]}. Sin muelles alternativos abiertos; flota en espera segura pre-rampa sin cancelar el turno.");
+                    $"[BLOQUEO TOTAL DE MUELLES (01-03) — {hora}]: {motivoClausuraMuelle[numeroCamionBloqueado]}. Muelles restantes en sellado/convoy o espera operativa; flota en espera segura pre-rampa sin cancelar el turno.");
             }
         }
 
@@ -636,6 +759,7 @@ public class ModuloDespachoTMS : MonoBehaviour
 
         if (flancoInspeccion)
         {
+            TotalInspeccionesHumanasTurno++;
             string hora = RelojSimuladorTurno.HoraActualFormateada;
             if (siguienteCamionOperativo > 0)
             {
@@ -746,7 +870,18 @@ public class ModuloDespachoTMS : MonoBehaviour
         return ObtenerCoordenadaSlotLIFO(numeroCamion, slotProyectado);
     }
 
-    public void RegistrarEstibaEnCamion(int numeroCamion, Pedido pedido, GameObject palletFisico, int slotAsignado = 0)
+    public void RegistrarEstibaEnCamion(
+        int numeroCamion,
+        Pedido pedido,
+        GameObject palletFisico,
+        int slotAsignado = 0,
+        string idRobot = "",
+        string idLote = "",
+        string horaDespachoTurno = "",
+        float tiempoCicloRealSeg = 0f,
+        float tiempoEsperaCicloSeg = 0f,
+        float bateriaAlEntregarPct = 0f,
+        float eficienciaAlEntregarPct = 0f)
     {
         if (pedido == null) return;
         if (numeroCamion < 1 || numeroCamion > 3) numeroCamion = 1;
@@ -829,6 +964,10 @@ public class ModuloDespachoTMS : MonoBehaviour
             EvaluarRecargaEscalonadaEnPrimeraEntrega(numeroCamion);
         }
 
+        PesoTotalDespachadoTurnoKg += pedido.peso_kg;
+        float cicloTeorico = RobotManagerEVE.CalcularTiempoCicloReferenciaSeg(pedido.peso_kg);
+        string coordOrig = !string.IsNullOrEmpty(pedido.coordenada_bodega) ? pedido.coordenada_bodega : "SIN_COORD";
+
         historialEstibasTurno.Add(new RegistroEstibaTurno
         {
             Timestamp = RelojSimuladorTurno.HoraActualFormateada,
@@ -837,7 +976,18 @@ public class ModuloDespachoTMS : MonoBehaviour
             IdPallet = !string.IsNullOrEmpty(pedido.id_pallet) ? pedido.id_pallet : "PAL-DESC",
             Producto = !string.IsNullOrEmpty(pedido.nombre_producto) ? pedido.nombre_producto : "Carga Industrial",
             SKU = !string.IsNullOrEmpty(pedido.codigo_sku) ? pedido.codigo_sku : "SKU-STD",
-            PesoKg = pedido.peso_kg
+            PesoKg = pedido.peso_kg,
+            IdRobot = !string.IsNullOrEmpty(idRobot) ? idRobot : "AMR",
+            CoordenadaOrigen = coordOrig,
+            EstanteOrigen = ResolverEstanteDesdeCoordenada(coordOrig),
+            IdLote = idLote ?? string.Empty,
+            IdCamionSecuencial = ObtenerIdCamionSecuencialActual(numeroCamion),
+            HoraDespachoTurno = horaDespachoTurno ?? string.Empty,
+            TiempoCicloRealSeg = tiempoCicloRealSeg,
+            TiempoCicloTeoricoSeg = cicloTeorico,
+            TiempoEsperaCicloSeg = tiempoEsperaCicloSeg,
+            BateriaAlEntregarPct = bateriaAlEntregarPct,
+            EficienciaAlEntregarPct = eficienciaAlEntregarPct
         });
 
         string logMatriz = $"<color=cyan>[MATRIZ LIFO CAMIÓN {numeroCamion}]:</color> Estiba {pedido.id_pallet} apilada en Slot #{slotRegistrado} ({estibasActuales}/{CapacidadMaximaPalletsCamion} | Peso acumulado: {pesoAcumulado:F0} kg / {CapacidadMaximaCamionKg:F0} kg)";
@@ -877,6 +1027,7 @@ public class ModuloDespachoTMS : MonoBehaviour
             {
                 ConfigurarPuertaCamion(numeroCamion, true);
                 camionSellado[numeroCamion] = true;
+                TotalCamionesDespachadosTurno++;
             }
         }
     }
@@ -988,6 +1139,10 @@ public class ModuloDespachoTMS : MonoBehaviour
 
         // 1. Sellar visualmente las compuertas traseras del remolque lleno
         ConfigurarPuertaCamion(numeroCamion, true);
+        if (!camionSellado[numeroCamion])
+        {
+            TotalCamionesDespachadosTurno++;
+        }
         camionSellado[numeroCamion] = true;
 
         // 2. Destruir los pallets internos tras sellar para optimizar GPU/RAM, manteniendo el conteo bloqueado
@@ -1061,6 +1216,7 @@ public class ModuloDespachoTMS : MonoBehaviour
         cerradoPorTopePeso[numeroCamion] = false;
         renovacionEnCurso[numeroCamion] = false;
         camionSellado[numeroCamion] = false;
+        idCamionSecuencialPorMuelle[numeroCamion] = siguienteIdCamionSecuencial++;
     }
 
     private IEnumerator EjecutarReinicioConvoyOperativo()
@@ -1076,6 +1232,10 @@ public class ModuloDespachoTMS : MonoBehaviour
                 ReiniciarCamionParaNuevoConvoy(i);
                 cantidadRenovados++;
             }
+        }
+        if (cantidadRenovados > 0)
+        {
+            TotalConvoyesRenovadosTurno++;
         }
 
         int primerAbierto = 0;

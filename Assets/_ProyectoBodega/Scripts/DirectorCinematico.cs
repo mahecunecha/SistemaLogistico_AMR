@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Unity.Cinemachine;
 
 public class DirectorCinematico : MonoBehaviour
@@ -68,6 +69,14 @@ public class DirectorCinematico : MonoBehaviour
             return;
         }
         Instance = this;
+
+        AsegurarEntornoIluminacionEscena();
+        if (!omitirIntroEnDebug && vcam0_Intro != null && canvasGroupMenu != null)
+        {
+            canvasGroupMenu.alpha = 0f;
+            canvasGroupMenu.interactable = false;
+            canvasGroupMenu.blocksRaycasts = false;
+        }
     }
 
     private void Start()
@@ -185,6 +194,9 @@ public class DirectorCinematico : MonoBehaviour
 
         DesactivarPrioridades();
         vcam0_Intro.Priority = 20;
+
+        yield return null;
+        AsegurarEntornoIluminacionEscena();
 
         Vector3 posEVE = managerEVE != null ? managerEVE.transform.position : new Vector3(-24.0f, 9.5f, -10.0f);
         const float yOffsetOrbita = 0.8f;
@@ -1121,6 +1133,46 @@ public class DirectorCinematico : MonoBehaviour
         }
 
         focoOjosEVE.position = Vector3.Lerp(focoOjosEVE.position, focoObj, Mathf.Clamp01(factorLerp));
+    }
+
+    private void AsegurarEntornoIluminacionEscena()
+    {
+        Light sol = RenderSettings.sun;
+        if (sol == null)
+        {
+            Light[] luces = FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            for (int i = 0; i < luces.Length; i++)
+            {
+                if (luces[i] != null && luces[i].type == LightType.Directional)
+                {
+                    sol = luces[i];
+                    break;
+                }
+            }
+        }
+
+        if (sol != null)
+        {
+            sol.enabled = true;
+            RenderSettings.sun = sol;
+            if (sol.intensity < 0.8f)
+            {
+                sol.intensity = 1.15f;
+            }
+        }
+
+        RenderSettings.ambientIntensity = Mathf.Max(RenderSettings.ambientIntensity, 1.0f);
+        RenderSettings.reflectionIntensity = Mathf.Max(RenderSettings.reflectionIntensity, 0.85f);
+
+        if (RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox == null)
+        {
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.42f, 0.48f, 0.58f, 1.0f);
+            RenderSettings.ambientEquatorColor = new Color(0.32f, 0.36f, 0.43f, 1.0f);
+            RenderSettings.ambientGroundColor = new Color(0.20f, 0.23f, 0.28f, 1.0f);
+        }
+
+        DynamicGI.UpdateEnvironment();
     }
 
     private void DesactivarPrioridades()

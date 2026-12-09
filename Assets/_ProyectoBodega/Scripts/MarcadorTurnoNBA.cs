@@ -50,7 +50,25 @@ public class MarcadorTurnoNBA : MonoBehaviour
         bool bloqueoAdmision = eve != null && eve.admisionNuevosPedidosBloqueada;
         bool dualActivo = eve != null && eve.flotaEscaladaDual;
         bool tieneCola = eve != null && eve.palletsEnColaWMS > 0;
-        float eficiencia = !tieneCola ? 100f : (eve != null ? (dualActivo ? eve.EficienciaPromedioDual : eve.EficienciaUnitariaAMR01) : 100f);
+        float eficiencia = !tieneCola ? 100f : (eve != null ? eve.EficienciaOperativaFlotaActiva : 100f);
+        var estadoSLA = eve != null ? eve.PredictibilidadSLATurno : RobotManagerEVE.EstadoPredictibilidadSLA.Standby;
+
+        string etiquetaSLA;
+        switch (estadoSLA)
+        {
+            case RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo:
+                etiquetaSLA = "SLA RIESGO";
+                break;
+            case RobotManagerEVE.EstadoPredictibilidadSLA.Ajustado:
+                etiquetaSLA = "SLA AJUST.";
+                break;
+            case RobotManagerEVE.EstadoPredictibilidadSLA.Viable:
+                etiquetaSLA = "SLA OK";
+                break;
+            default:
+                etiquetaSLA = "STANDBY";
+                break;
+        }
 
         string textoEstado;
         Color colorAcento;
@@ -76,8 +94,8 @@ public class MarcadorTurnoNBA : MonoBehaviour
         }
         else if (bloqueoAdmision)
         {
-            textoEstado = "CONTINUIDAD • BLOQ.";
-            colorAcento = ColorAmbarOperativo;
+            textoEstado = tieneCola ? $"CONT. • EF {eficiencia:F0}% | {etiquetaSLA}" : "CONTINUIDAD • BLOQ.";
+            colorAcento = estadoSLA == RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo ? ColorRojoCritico : ColorAmbarOperativo;
             colorRestante = horasRestantes <= 0.5f ? ColorRojoCritico : ColorAmbarOperativo;
         }
         else if (!turnoIniciado)
@@ -88,13 +106,27 @@ public class MarcadorTurnoNBA : MonoBehaviour
         }
         else
         {
-            string modo = dualActivo ? "DUAL 2 AMR" : "1 AMR";
-            textoEstado = $"{modo} • EF {eficiencia:F0}%";
-            colorAcento = horasRestantes <= 0.5f ? ColorRojoCritico : (tieneCola ? ColorVerdeOptimo : ColorCyanNominal);
+            string modo = dualActivo ? "2 AMR" : "1 AMR";
+            textoEstado = $"{modo} • EF {eficiencia:F0}% | {etiquetaSLA}";
+            if (horasRestantes <= 0.5f ||
+                eficiencia < RobotManagerEVE.UmbralEficienciaDualBuzon ||
+                estadoSLA == RobotManagerEVE.EstadoPredictibilidadSLA.EnRiesgo)
+            {
+                colorAcento = ColorRojoCritico;
+            }
+            else if (eficiencia < RobotManagerEVE.UmbralEficienciaSegundoAMR ||
+                     estadoSLA == RobotManagerEVE.EstadoPredictibilidadSLA.Ajustado)
+            {
+                colorAcento = ColorAmbarOperativo;
+            }
+            else
+            {
+                colorAcento = tieneCola ? ColorVerdeOptimo : ColorCyanNominal;
+            }
             colorRestante = horasRestantes <= 0.5f ? ColorRojoCritico : ColorAmbarOperativo;
         }
 
-        string clave = $"{horaActual}|{tiempoRestante}|{textoEstado}|{colorAcento.r:F2}{colorAcento.g:F2}{colorRestante.r:F2}";
+        string clave = $"{horaActual}|{tiempoRestante}|{textoEstado}|{colorAcento.r:F2}{colorAcento.g:F2}{colorAcento.b:F2}{colorRestante.r:F2}";
         if (!forzar && clave == ultimaClaveVisual)
         {
             return;

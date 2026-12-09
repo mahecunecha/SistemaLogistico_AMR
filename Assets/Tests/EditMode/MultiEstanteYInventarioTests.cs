@@ -232,7 +232,7 @@ namespace ProyectoBodega.Tests.EditMode
             GameObject goEve = CrearObjeto("Test_EVE_Inv");
             RobotManagerEVE eve = goEve.AddComponent<RobotManagerEVE>();
             eve.gestorTMS = tms;
-            eve.horaTurnoActual = 1.0f; // 7h restantes
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(1.0f); // 7h restantes
 
             // Suscribir TMS mediante reflexión o directamente a través de evento enlazado en Iniciar/Registrar
             tms.OnEstibaConfirmadaEnCamion += (ped, cam, slot) => eve.ConfirmarDescuentoSlotEntregado(ped);
@@ -422,7 +422,7 @@ namespace ProyectoBodega.Tests.EditMode
 
             RobotManagerEVE eve = CrearObjeto("Test_EVE_336").AddComponent<RobotManagerEVE>();
             eve.gestorTMS = tms;
-            eve.horaTurnoActual = 0.0f; // 8.0h restantes -> techo SLA = 640 pal, compuerta física = 336 slots
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f); // 8.0h restantes -> techo SLA = 640 pal, compuerta física = 336 slots
             tms.OnEstibaConfirmadaEnCamion += (ped, cam, slot) => eve.ConfirmarDescuentoSlotEntregado(ped);
 
             var racks = RegistrarInventario336Slots(eve);
@@ -513,7 +513,7 @@ namespace ProyectoBodega.Tests.EditMode
 
             RobotManagerEVE eve = CrearObjeto("Test_EVE_Acum30").AddComponent<RobotManagerEVE>();
             eve.gestorTMS = tms;
-            eve.horaTurnoActual = 0.0f;
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
             eve.robotAMR_01 = CrearAMRMock(CrearObjeto("AMR01_Acum30"), "AMR-01", 80f);
             eve.robotAMR_02 = CrearAMRMock(CrearObjeto("AMR02_Acum30"), "AMR-02", 80f);
             eve.robotAMR_03 = CrearAMRMock(CrearObjeto("AMR03_Acum30"), "AMR-03", 80f);
@@ -548,7 +548,9 @@ namespace ProyectoBodega.Tests.EditMode
                 }
             };
 
-            Assert.Less(RobotManagerEVE.CalcularEficienciaUnitariaAMR(1000f, 80f, 60, 8.0f, 1), RobotManagerEVE.UmbralEficienciaSegundoAMR);
+            // Eficiencia operativa pura en base 1000 kg se mantiene al 100%; la presión SLA de cola dispara el apoyo dual
+            Assert.AreEqual(100.0f, RobotManagerEVE.CalcularEficienciaUnitariaAMR(1000f, 80f, 60, 8.0f, 1), 1e-2f);
+            Assert.Less(RobotManagerEVE.CalcularFactorHolguraTemporalSLA(60, 8.0f, 1), RobotManagerEVE.UmbralEficienciaSegundoAMR / 100f);
 
             eve.EvaluarIngestaAutonoma(segundoLote30);
             Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve.UltimaEvaluacionSLA.Decision);
@@ -579,7 +581,7 @@ namespace ProyectoBodega.Tests.EditMode
 
                 RobotManagerEVE eve = CrearObjeto("Test_EVE_Buzon78").AddComponent<RobotManagerEVE>();
                 eve.gestorTMS = tms;
-                eve.horaTurnoActual = 0.0f;
+                RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
                 eve.turnoIniciado = true;
                 eve.ReiniciarContadoresIncidentesTurno();
                 eve.robotAMR_01 = CrearAMRMock(CrearObjeto("AMR01_Buzon78"), "AMR-01", 80f);
@@ -613,6 +615,57 @@ namespace ProyectoBodega.Tests.EditMode
                 propUi?.SetValue(null, uiPrevia);
                 propTms?.SetValue(null, tmsPrevio);
             }
+        }
+
+        [Test]
+        public void RutaOrtogonalASRS_SinRackOrigenExplicito_NoDesviaAlFondoE2_E4E8E1()
+        {
+            var e1 = CrearEstanteMock("ASRS_Estante_01", -36.20f, "E1-P1-C1-F1", "E1-P1-C2-F1", esFrontalSur: false);
+            var e4 = CrearEstanteMock("ASRS_Estante_04", 8.80f, "E4-P1-C1-F1", "E4-P1-C2-F1", esFrontalSur: false);
+            var e8 = CrearEstanteMock("ASRS_Estante_08", 8.80f, "E8-P1-C1-F1", "E8-P1-C2-F1", esFrontalSur: true);
+            RobotAMR.RegistrarPuntosAcopleASRS(new[] { e1.puntoAcople, e4.puntoAcople, e8.puntoAcople });
+
+            Assert.AreEqual(8.80f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e4.puntoAcople.position, tienePosicionFallback: true).x, 1e-3f);
+            Assert.AreEqual(-30.65f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e4.puntoAcople.position, tienePosicionFallback: true).z, 1e-3f);
+            Assert.AreEqual(8.80f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e8.puntoAcople.position, tienePosicionFallback: true).x, 1e-3f);
+            Assert.AreEqual(-35.10f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e8.puntoAcople.position, tienePosicionFallback: true).z, 1e-3f);
+            Assert.AreEqual(-36.20f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e1.puntoAcople.position, tienePosicionFallback: true).x, 1e-3f);
+            Assert.AreEqual(-30.65f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, e1.puntoAcople.position, tienePosicionFallback: true).z, 1e-3f);
+
+            // Sin puntos registrados en escena también debe preservar X real sin caer en -21.20
+            RobotAMR.LimpiarEstaticosTrafico();
+            Assert.AreEqual(8.80f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, new Vector3(8.80f, 0f, -30.65f), tienePosicionFallback: true).x, 1e-3f);
+            Assert.AreEqual(-30.65f, RobotAMR.ResolverPuntoAcopleFrontalASRS(null, new Vector3(8.80f, 0f, -30.65f), tienePosicionFallback: true).z, 1e-3f);
+
+            RobotAMR.RegistrarPuntosAcopleASRS(new[] { e1.puntoAcople, e4.puntoAcople, e8.puntoAcople });
+            RobotAMR amr = CrearAMRMock(CrearObjeto("AMR_Route_Test"), "AMR-01", 80f);
+            Vector3 muelle01 = new Vector3(22.06f, 1.75f, 4.55f);
+            Vector3 muelle02 = new Vector3(36.38f, 1.75f, 4.55f);
+            var nodos = new List<Vector3>(8);
+
+            // E4 -> Muelle 01 (con rackOrigen = null y explícito): ningún nodo retrocede hacia -21.20
+            amr.PrevisualizarNodosRutaOrtogonal(e4.puntoAcople.position, muelle01, nodos, rackOrigen: null);
+            Assert.GreaterOrEqual(nodos.Count, 4);
+            for (int i = 0; i < nodos.Count; i++) Assert.GreaterOrEqual(nodos[i].x, 8.75f);
+
+            amr.PrevisualizarNodosRutaOrtogonal(e4.puntoAcople.position, muelle01, nodos, rackOrigen: e4.slot1);
+            Assert.GreaterOrEqual(nodos.Count, 4);
+            for (int i = 0; i < nodos.Count; i++) Assert.GreaterOrEqual(nodos[i].x, 8.75f);
+
+            // E8 -> Muelle 02 (sur, rackOrigen = null y explícito): ningún nodo retrocede hacia -21.20
+            amr.PrevisualizarNodosRutaOrtogonal(e8.puntoAcople.position, muelle02, nodos, rackOrigen: null);
+            Assert.GreaterOrEqual(nodos.Count, 4);
+            for (int i = 0; i < nodos.Count; i++) Assert.GreaterOrEqual(nodos[i].x, 8.75f);
+
+            amr.PrevisualizarNodosRutaOrtogonal(e8.puntoAcople.position, muelle02, nodos, rackOrigen: e8.slot1);
+            Assert.GreaterOrEqual(nodos.Count, 4);
+            for (int i = 0; i < nodos.Count; i++) Assert.GreaterOrEqual(nodos[i].x, 8.75f);
+
+            // E1 -> Muelle 01 (sale recto desde X=-36.20 hacia avenida Este Z=-34.00)
+            amr.PrevisualizarNodosRutaOrtogonal(e1.puntoAcople.position, muelle01, nodos, rackOrigen: null);
+            Assert.GreaterOrEqual(nodos.Count, 4);
+            Assert.AreEqual(-36.20f, nodos[1].x, 0.25f);
+            Assert.AreEqual(-34.00f, nodos[1].z, 0.25f);
         }
     }
 }
