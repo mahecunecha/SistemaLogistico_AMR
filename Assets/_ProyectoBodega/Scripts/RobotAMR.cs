@@ -233,6 +233,7 @@ public class RobotAMR : MonoBehaviour
     private bool entregaRegistradaEnMisionActual = false;
 
     public float TiempoRestanteManiobraActualSeg => Mathf.Max(0f, tiempoRestanteManiobraSeg);
+    public bool EnCorrutinaManiobraActiva => enCorrutinaManiobraActiva;
     public bool EntregaRegistradaEnMisionActual => entregaRegistradaEnMisionActual;
 
     public float ObtenerFactorVelocidadOperativaPlana()
@@ -3656,7 +3657,7 @@ public class RobotAMR : MonoBehaviour
         return true;
     }
 
-    private void ProcesarSensoresLiDAR()
+    public void ProcesarSensoresLiDAR()
     {
         if (enParadaSeguridadLiDAR) return;
 
