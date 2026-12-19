@@ -1,0 +1,64 @@
+{
+    "tipo_contrato": "EXPLICITO",
+    "id_lote": "LOTE-OP-EXP-008",
+    "total_pallets": 8,
+    "peso_total_kg": 8000,
+    "pedidos": [
+        {
+            "id_pallet": "ORD-E1-001",
+            "nombre_producto": "Cerveza Aguila Lata 330ml",
+            "codigo_sku": "AGU-RUB-330",
+            "peso_kg": 860,
+            "coordenada_bodega": "E1-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E2-002",
+            "nombre_producto": "Club Colombia Botella 330ml",
+            "codigo_sku": "CLU-NEG-330",
+            "peso_kg": 910,
+            "coordenada_bodega": "P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E3-003",
+            "nombre_producto": "Poker Lata 330ml",
+            "codigo_sku": "POK-CLA-330",
+            "peso_kg": 950,
+            "coordenada_bodega": "E3-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E4-004",
+            "nombre_producto": "Costena Bacana 330ml",
+            "codigo_sku": "COS-BAC-330",
+            "peso_kg": 980,
+            "coordenada_bodega": "E4-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E5-005",
+            "nombre_producto": "Cerveza Aguila Light 330ml",
+            "codigo_sku": "AGU-LIG-330",
+            "peso_kg": 1020,
+            "coordenada_bodega": "E5-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E6-006",
+            "nombre_producto": "Club Colombia Dorada 330ml",
+            "codigo_sku": "CLU-DOR-330",
+            "peso_kg": 1060,
+            "coordenada_bodega": "E6-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E7-007",
+            "nombre_producto": "Pony Malta 330ml",
+            "codigo_sku": "PON-MAL-330",
+            "peso_kg": 1090,
+            "coordenada_bodega": "E7-P1-C1-F1"
+        },
+        {
+            "id_pallet": "ORD-E8-008",
+            "nombre_producto": "BBC Monserrate 330ml",
+            "codigo_sku": "BBC-MON-330",
+            "peso_kg": 1130,
+            "coordenada_bodega": "E8-P1-C1-F1"
+        }
+    ]
+}

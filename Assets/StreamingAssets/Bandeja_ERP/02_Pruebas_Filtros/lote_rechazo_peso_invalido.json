@@ -1,0 +1,22 @@
+{
+    "tipo_contrato": "EXPLICITO",
+    "id_lote": "LOTE-ERP-RECHAZO-PESO",
+    "total_pallets": 2,
+    "peso_total_kg": 2400,
+    "pedidos": [
+        {
+            "id_pallet": "PAL-PESO-OK",
+            "nombre_producto": "Cerveza Aguila Lata 330ml",
+            "codigo_sku": "AGU-RUB-330",
+            "peso_kg": 1000,
+            "coordenada_bodega": "E1-P1-C1-F1"
+        },
+        {
+            "id_pallet": "PAL-PESO-BAD",
+            "nombre_producto": "Sobrecarga Prohibida",
+            "codigo_sku": "POK-CLA-330",
+            "peso_kg": 1400,
+            "coordenada_bodega": "E3-P1-C1-F1"
+        }
+    ]
+}
