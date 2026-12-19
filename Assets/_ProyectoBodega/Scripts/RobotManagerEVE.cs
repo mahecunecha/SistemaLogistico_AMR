@@ -20,7 +20,21 @@ public class RobotManagerEVE : MonoBehaviour
     public event System.Action<string> OnTurnoCerrado;
     public event System.Action OnTurnoReiniciado;
 
-    private ModuloDespachoTMS tmsSuscritoEventos;
+    private IReceptorMuelleM5 receptorSuscritoEventos;
+    private IReceptorMuelleM5 receptorMuelleOverride;
+
+    public IReceptorMuelleM5 ReceptorMuelleM5 =>
+        receptorMuelleOverride ?? (gestorTMS != null ? (IReceptorMuelleM5)gestorTMS : ModuloDespachoTMS.Instance);
+
+    public void ConfigurarReceptorMuelleM5(IReceptorMuelleM5 receptor)
+    {
+        receptorMuelleOverride = receptor;
+        if (receptor is ModuloDespachoTMS tmsConcreto)
+        {
+            gestorTMS = tmsConcreto;
+        }
+        SuscribirEventosTMS();
+    }
 
     private void NotificarCambioEstadoAdmisionJSON()
     {
@@ -88,13 +102,30 @@ public class RobotManagerEVE : MonoBehaviour
         Disponible,
         ReservadoEnCola,
         EnTransito,
-        Entregado
+        Entregado,
+        Merma
+    }
+
+    public struct BalanceInventarioTurno
+    {
+        public int StockInicial;
+        public int EnRack;
+        public int Reservado;
+        public int EnTransito;
+        public int Entregado;
+        public int Merma;
+        public bool BalanceCerradoOk => (EnRack + Reservado + EnTransito + Entregado + Merma) == StockInicial;
     }
 
     public class RegistroSlotInventario
     {
         public string Coordenada;
         public string IdEstante;
+        public string IdPalletStock;
+        public string CodigoSKU;
+        public string NombreProducto;
+        public float PesoRealKg;
+        public string MotivoMerma;
         public Transform EstanteRaiz;
         public Transform PuntoAcople;
         public Transform SlotTransform;
@@ -102,6 +133,24 @@ public class RobotManagerEVE : MonoBehaviour
         public EstadoSlotInventario Estado;
         public string IdPalletAsignado;
     }
+
+    // 14 estratos con media exacta 1,000.0 kg (divisor exacto de 42 slots/estante = 3 x 14)
+    private static readonly float[] CatalogoPesosSlotKg =
+    {
+        850f, 860f, 880f, 900f, 920f, 945f, 970f, 990f, 1015f, 1045f, 1085f, 1130f, 1160f, 1250f
+    };
+
+    private static readonly (string sku, string nombre)[] CatalogoSkuEstantes =
+    {
+        ("AGU-RUB-330", "Cerveza Aguila Lata 330ml"),
+        ("CLU-NEG-330", "Club Colombia Botella 330ml"),
+        ("POK-CLA-330", "Poker Lata 330ml"),
+        ("COS-BAC-330", "Costena Bacana 330ml"),
+        ("AGU-LIG-330", "Cerveza Aguila Light 330ml"),
+        ("CLU-DOR-330", "Club Colombia Dorada 330ml"),
+        ("PON-MAL-330", "Pony Malta 330ml"),
+        ("BBC-MON-330", "BBC Monserrate 330ml")
+    };
 
     private readonly Dictionary<string, RegistroSlotInventario> inventarioSlotsBodega = new Dictionary<string, RegistroSlotInventario>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<RegistroSlotInventario>> slotsPorEstante = new Dictionary<string, List<RegistroSlotInventario>>(StringComparer.OrdinalIgnoreCase);
@@ -113,11 +162,78 @@ public class RobotManagerEVE : MonoBehaviour
     public bool InventarioEstanteriasActivo => inventarioEstanteriasActivo;
     public int CapacidadTotalInventarioSlots => inventarioSlotsBodega.Count;
     public int StockDisponibleTotal => ContarSlotsPorEstado(EstadoSlotInventario.Disponible);
-    public int StockReservadoOEnTransito => ContarSlotsPorEstado(EstadoSlotInventario.ReservadoEnCola) + ContarSlotsPorEstado(EstadoSlotInventario.EnTransito);
+    public int StockReservadoTotal => ContarSlotsPorEstado(EstadoSlotInventario.ReservadoEnCola);
+    public int StockEnTransitoTotal => ContarSlotsPorEstado(EstadoSlotInventario.EnTransito);
+    public int StockReservadoOEnTransito => StockReservadoTotal + StockEnTransitoTotal;
     public int StockEntregadoTotal => ContarSlotsPorEstado(EstadoSlotInventario.Entregado);
+    public int StockMermaTotal => ContarSlotsPorEstado(EstadoSlotInventario.Merma);
     public int CantidadEstantesOperativos => ordenEstantesOperativos.Count;
     public IReadOnlyDictionary<string, Transform> DirectorioBodega => directorioBodega;
+    public IReadOnlyDictionary<string, RegistroSlotInventario> InventarioSlotsBodega => inventarioSlotsBodega;
+    public IReadOnlyList<string> OrdenEstantesOperativos => ordenEstantesOperativos;
     public IReadOnlyList<Pedido> ColaPedidosPendientesWMS => colaPedidosPendientesWMS;
+
+    public BalanceInventarioTurno ObtenerBalanceInventarioTurno()
+    {
+        int enRack = StockDisponibleTotal;
+        int reservado = StockReservadoTotal;
+        int enTransito = StockEnTransitoTotal;
+        int entregado = StockEntregadoTotal;
+        int merma = StockMermaTotal;
+        int inicial = StockInicialTurno > 0 ? StockInicialTurno : inventarioSlotsBodega.Count;
+        return new BalanceInventarioTurno
+        {
+            StockInicial = inicial,
+            EnRack = enRack,
+            Reservado = reservado,
+            EnTransito = enTransito,
+            Entregado = entregado,
+            Merma = merma
+        };
+    }
+
+    public float ObtenerPesoTotalColaPendienteKg()
+    {
+        float suma = 0f;
+        for (int i = 0; i < colaPedidosPendientesWMS.Count; i++)
+        {
+            if (colaPedidosPendientesWMS[i] != null)
+            {
+                suma += colaPedidosPendientesWMS[i].peso_kg;
+            }
+        }
+        return suma;
+    }
+
+    private static (string idPalletStock, string sku, string nombre, float pesoKg) GenerarMetadatosCatalogoSlot(string idEstante, int indiceEnEstante)
+    {
+        int idxEstante = 0;
+        if (!string.IsNullOrEmpty(idEstante) && idEstante.Length >= 2 && (idEstante[0] == 'E' || idEstante[0] == 'e') && char.IsDigit(idEstante[1]))
+        {
+            idxEstante = Mathf.Clamp((idEstante[1] - '1'), 0, CatalogoSkuEstantes.Length - 1);
+        }
+
+        // gcd(5, 14) == 1 => cada estante de 42 slots recorre exactamente 3 veces todos los estratos (media exacta 1,000.0 kg)
+        int idxPeso = ((indiceEnEstante * 5) + (idxEstante * 3)) % CatalogoPesosSlotKg.Length;
+        float peso = CatalogoPesosSlotKg[idxPeso];
+
+        string sku;
+        string nombre;
+        if (peso >= 1160f)
+        {
+            sku = "OKT-BAR-50L";
+            nombre = "Oktoberfest Especial Barril 50L";
+        }
+        else
+        {
+            var cat = CatalogoSkuEstantes[idxEstante];
+            sku = cat.sku;
+            nombre = cat.nombre;
+        }
+
+        string idStock = $"STK-{idEstante}-{indiceEnEstante + 1:000}";
+        return (idStock, sku, nombre, peso);
+    }
 
     [Header("Cola Acumulativa WMS en Vivo")]
     public int palletsEnColaWMS = 0;
@@ -393,25 +509,29 @@ public class RobotManagerEVE : MonoBehaviour
 
     private void SuscribirEventosTMS()
     {
-        if (gestorTMS == null) gestorTMS = ModuloDespachoTMS.Instance != null ? ModuloDespachoTMS.Instance : FindFirstObjectByType<ModuloDespachoTMS>();
-        if (tmsSuscritoEventos != gestorTMS)
+        if (receptorMuelleOverride == null && gestorTMS == null)
         {
-            if (tmsSuscritoEventos != null)
-            {
-                tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
-                tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
-                tmsSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
-            }
-            tmsSuscritoEventos = gestorTMS;
+            gestorTMS = ModuloDespachoTMS.Instance != null ? ModuloDespachoTMS.Instance : FindFirstObjectByType<ModuloDespachoTMS>();
         }
-        if (tmsSuscritoEventos != null)
+        IReceptorMuelleM5 receptorActual = ReceptorMuelleM5;
+        if (receptorSuscritoEventos != receptorActual)
         {
-            tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
-            tmsSuscritoEventos.OnMuellesDisponiblesNuevamente += OnMuellesTMSDisponiblesNuevamente;
-            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
-            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion += OnEstibaConfirmadaEnCamionTMS;
-            tmsSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
-            tmsSuscritoEventos.OnEstadoClausuraMuelleCambiado += OnEstadoClausuraMuelleTMSCambiado;
+            if (receptorSuscritoEventos != null)
+            {
+                receptorSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
+                receptorSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
+                receptorSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
+            }
+            receptorSuscritoEventos = receptorActual;
+        }
+        if (receptorSuscritoEventos != null)
+        {
+            receptorSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
+            receptorSuscritoEventos.OnMuellesDisponiblesNuevamente += OnMuellesTMSDisponiblesNuevamente;
+            receptorSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
+            receptorSuscritoEventos.OnEstibaConfirmadaEnCamion += OnEstibaConfirmadaEnCamionTMS;
+            receptorSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
+            receptorSuscritoEventos.OnEstadoClausuraMuelleCambiado += OnEstadoClausuraMuelleTMSCambiado;
         }
     }
 
@@ -493,7 +613,7 @@ public class RobotManagerEVE : MonoBehaviour
 
             if (!turnoCerrado && !operacionDetenidaPorSeguridad && !turnoEnFaseCritica &&
                 palletsEnColaWMS > ContarMisionesEnVuelo() &&
-                (gestorTMS == null || gestorTMS.TieneAlgunMuelleAbierto()))
+                (ReceptorMuelleM5 == null || ReceptorMuelleM5.TieneAlgunMuelleAbierto()))
             {
                 ReevaluarMuellesEnFlotaActiva();
                 DespacharColaDisponible();
@@ -531,12 +651,12 @@ public class RobotManagerEVE : MonoBehaviour
 
     void OnDestroy()
     {
-        if (tmsSuscritoEventos != null)
+        if (receptorSuscritoEventos != null)
         {
-            tmsSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
-            tmsSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
-            tmsSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
-            tmsSuscritoEventos = null;
+            receptorSuscritoEventos.OnMuellesDisponiblesNuevamente -= OnMuellesTMSDisponiblesNuevamente;
+            receptorSuscritoEventos.OnEstibaConfirmadaEnCamion -= OnEstibaConfirmadaEnCamionTMS;
+            receptorSuscritoEventos.OnEstadoClausuraMuelleCambiado -= OnEstadoClausuraMuelleTMSCambiado;
+            receptorSuscritoEventos = null;
         }
         if (Instance == this)
         {
@@ -653,7 +773,7 @@ public class RobotManagerEVE : MonoBehaviour
         // Arranque en blanco / Standby real
         SuscribirEventosTMS();
         InicializarInventarioEstanterias();
-        gestorTMS?.ReiniciarEstadoMuelles();
+        ReceptorMuelleM5?.ReiniciarEstadoMuelles();
         FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.LimpiarTablaStandby();
         DashboardUI.Instance?.ConfigurarReservaAMR02(false);
         DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(false);
@@ -806,10 +926,17 @@ public class RobotManagerEVE : MonoBehaviour
                             visual.SetActive(true);
                         }
 
+                        int indiceEnEstante = slotsPorEstante[idEstante].Count;
+                        var meta = GenerarMetadatosCatalogoSlot(idEstante, indiceEnEstante);
                         RegistroSlotInventario reg = new RegistroSlotInventario
                         {
                             Coordenada = coord,
                             IdEstante = idEstante,
+                            IdPalletStock = meta.idPalletStock,
+                            CodigoSKU = meta.sku,
+                            NombreProducto = meta.nombre,
+                            PesoRealKg = meta.pesoKg,
+                            MotivoMerma = string.Empty,
                             EstanteRaiz = raizEstante,
                             PuntoAcople = puntoAcople,
                             SlotTransform = slotTr,
@@ -882,10 +1009,17 @@ public class RobotManagerEVE : MonoBehaviour
                 visual.SetActive(true);
             }
 
+            int indiceEnEstante = slotsPorEstante[item.idEstante].Count;
+            var meta = GenerarMetadatosCatalogoSlot(item.idEstante, indiceEnEstante);
             RegistroSlotInventario reg = new RegistroSlotInventario
             {
                 Coordenada = item.coordenada,
                 IdEstante = item.idEstante,
+                IdPalletStock = meta.idPalletStock,
+                CodigoSKU = meta.sku,
+                NombreProducto = meta.nombre,
+                PesoRealKg = meta.pesoKg,
+                MotivoMerma = string.Empty,
                 EstanteRaiz = RobotAMR.ObtenerRaizEstanteASRS(item.slotTransform),
                 PuntoAcople = item.puntoAcople,
                 SlotTransform = item.slotTransform,
@@ -952,6 +1086,18 @@ public class RobotManagerEVE : MonoBehaviour
         return false;
     }
 
+    public bool TryObtenerRegistroSlot(string coordenada, out RegistroSlotInventario registro)
+    {
+        if (!string.IsNullOrEmpty(coordenada) &&
+            inventarioSlotsBodega.TryGetValue(coordenada, out registro) &&
+            registro != null)
+        {
+            return true;
+        }
+        registro = null;
+        return false;
+    }
+
     public string ResolverIdEstanteDeCoordenada(string coordenada)
     {
         if (string.IsNullOrWhiteSpace(coordenada)) return string.Empty;
@@ -1008,7 +1154,7 @@ public class RobotManagerEVE : MonoBehaviour
         }
         if (reg == null) return;
 
-        if (reg.Estado != EstadoSlotInventario.Entregado)
+        if (reg.Estado != EstadoSlotInventario.Entregado && reg.Estado != EstadoSlotInventario.Merma)
         {
             reg.Estado = EstadoSlotInventario.EnTransito;
             if (pedido != null && !string.IsNullOrEmpty(pedido.id_pallet))
@@ -1020,6 +1166,7 @@ public class RobotManagerEVE : MonoBehaviour
         {
             reg.VisualPalletStock.SetActive(false);
         }
+        DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
     }
 
     public bool ConfirmarDescuentoSlotEntregado(Pedido pedido)
@@ -1049,6 +1196,70 @@ public class RobotManagerEVE : MonoBehaviour
         {
             reg.VisualPalletStock.SetActive(false);
         }
+        DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
+        return true;
+    }
+
+    public bool RegistrarSlotComoMerma(Pedido pedido, string motivo)
+    {
+        if (!inventarioEstanteriasActivo || pedido == null) return false;
+
+        RegistroSlotInventario reg = null;
+        if (!string.IsNullOrEmpty(pedido.coordenada_bodega))
+        {
+            inventarioSlotsBodega.TryGetValue(pedido.coordenada_bodega, out reg);
+        }
+        if (reg == null && !string.IsNullOrEmpty(pedido.id_pallet_stock))
+        {
+            foreach (var kvp in inventarioSlotsBodega)
+            {
+                if (kvp.Value != null && string.Equals(kvp.Value.IdPalletStock, pedido.id_pallet_stock, StringComparison.OrdinalIgnoreCase))
+                {
+                    reg = kvp.Value;
+                    break;
+                }
+            }
+        }
+        if (reg == null && !string.IsNullOrEmpty(pedido.id_pallet))
+        {
+            foreach (var kvp in inventarioSlotsBodega)
+            {
+                if (kvp.Value != null && string.Equals(kvp.Value.IdPalletAsignado, pedido.id_pallet, StringComparison.OrdinalIgnoreCase))
+                {
+                    reg = kvp.Value;
+                    break;
+                }
+            }
+        }
+        if (reg == null) return false;
+
+        return MarcarRegistroComoMerma(reg, motivo);
+    }
+
+    public bool RegistrarSlotComoMermaPorCoordenada(string coordenada, string motivo)
+    {
+        if (!inventarioEstanteriasActivo || string.IsNullOrWhiteSpace(coordenada)) return false;
+        if (!inventarioSlotsBodega.TryGetValue(coordenada, out RegistroSlotInventario reg) || reg == null) return false;
+        return MarcarRegistroComoMerma(reg, motivo);
+    }
+
+    private bool MarcarRegistroComoMerma(RegistroSlotInventario reg, string motivo)
+    {
+        if (reg == null || reg.Estado == EstadoSlotInventario.Entregado || reg.Estado == EstadoSlotInventario.Merma)
+        {
+            return false;
+        }
+
+        reg.Estado = EstadoSlotInventario.Merma;
+        reg.MotivoMerma = string.IsNullOrWhiteSpace(motivo) ? "Baja operativa en turno" : motivo.Trim();
+        if (reg.VisualPalletStock != null && reg.VisualPalletStock.activeSelf)
+        {
+            reg.VisualPalletStock.SetActive(false);
+        }
+
+        string msg = $"<color=#F97316>[INVENTARIO MERMA]:</color> Slot {reg.Coordenada} ({reg.IdPalletStock}, {reg.PesoRealKg:F0} kg) registrado como MERMA — {reg.MotivoMerma}.";
+        DashboardUI.Instance?.RegistrarLog(msg);
+        DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
         return true;
     }
 
@@ -1061,11 +1272,13 @@ public class RobotManagerEVE : MonoBehaviour
             if (reg == null) continue;
             reg.Estado = EstadoSlotInventario.Disponible;
             reg.IdPalletAsignado = string.Empty;
+            reg.MotivoMerma = string.Empty;
             if (reg.VisualPalletStock != null && !reg.VisualPalletStock.activeSelf)
             {
                 reg.VisualPalletStock.SetActive(true);
             }
         }
+        DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
     }
 
     void CargarManifiesto()
@@ -1209,14 +1422,33 @@ public class RobotManagerEVE : MonoBehaviour
 
     public void NotificarMisionAbortada()
     {
-        NotificarMisionAbortada(false);
+        NotificarMisionAbortada(false, null);
     }
 
     public void NotificarMisionAbortada(bool conservarEnCola)
     {
+        NotificarMisionAbortada(conservarEnCola, null);
+    }
+
+    public void NotificarMisionAbortada(bool conservarEnCola, Pedido pedidoDescartado)
+    {
         DashboardUI.Instance?.RegistrarLog("<color=orange>[WMS]:</color> Misión abortada. Avanzando cola WMS.");
         if (!conservarEnCola)
         {
+            if (pedidoDescartado != null && TryObtenerRegistroSlot(pedidoDescartado.coordenada_bodega, out RegistroSlotInventario reg))
+            {
+                if (reg.Estado == EstadoSlotInventario.EnTransito)
+                {
+                    RegistrarSlotComoMerma(pedidoDescartado, "Descarte definitivo tras aborto en tránsito");
+                }
+                else if (reg.Estado == EstadoSlotInventario.ReservadoEnCola)
+                {
+                    reg.Estado = EstadoSlotInventario.Disponible;
+                    reg.IdPalletAsignado = string.Empty;
+                    colaPedidosPendientesWMS.RemoveAll(p => p != null && string.Equals(p.coordenada_bodega, reg.Coordenada, StringComparison.OrdinalIgnoreCase));
+                    DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
+                }
+            }
             palletsEnColaWMS = Mathf.Max(0, palletsEnColaWMS - 1);
             FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.ActualizarResumenColaEnVivo(palletsEnColaWMS);
         }
@@ -1260,7 +1492,7 @@ public class RobotManagerEVE : MonoBehaviour
         }
 
         // Causa 3: Los 3 muelles (01, 02 y 03) clausurados por incidente
-        ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ReceptorMuelleM5;
         if (tms != null && tms.TodosLosMuellesClausuradosPorIncidente())
         {
             string causaMuelles = "Bloqueo total de despacho: los 3 muelles (01, 02 y 03) quedaron clausurados por incidente.";
@@ -1406,8 +1638,11 @@ public class RobotManagerEVE : MonoBehaviour
         matrizLIFOCamion.Clear();
         pesoAcumuladoCamion = 0f;
 
-        if (gestorTMS == null) gestorTMS = ModuloDespachoTMS.Instance != null ? ModuloDespachoTMS.Instance : FindFirstObjectByType<ModuloDespachoTMS>();
-        gestorTMS?.ReiniciarEstadoMuelles();
+        if (receptorMuelleOverride == null && gestorTMS == null)
+        {
+            gestorTMS = ModuloDespachoTMS.Instance != null ? ModuloDespachoTMS.Instance : FindFirstObjectByType<ModuloDespachoTMS>();
+        }
+        ReceptorMuelleM5?.ReiniciarEstadoMuelles();
         dronMantenimiento?.ReiniciarBaseYEstado();
 
         GestorAudioSCADA audio = GestorAudioSCADA.Instance != null ? GestorAudioSCADA.Instance : FindFirstObjectByType<GestorAudioSCADA>(FindObjectsInactive.Include);
@@ -1865,9 +2100,10 @@ public class RobotManagerEVE : MonoBehaviour
 
         int numCamion = 1;
         int slot = 0;
-        if (gestorTMS != null)
+        IReceptorMuelleM5 receptorM5 = ReceptorMuelleM5;
+        if (receptorM5 != null)
         {
-            Transform muelleDestino = gestorTMS.ConsultarMuelleDestino(pedido, out numCamion, out slot);
+            Transform muelleDestino = receptorM5.ConsultarMuelleDestino(pedido, out numCamion, out slot);
             if (muelleDestino == null)
             {
                 return false;
@@ -1880,7 +2116,7 @@ public class RobotManagerEVE : MonoBehaviour
         if (destino == null)
         {
             robot.slotLIFOAsignado = 0;
-            if (gestorTMS != null && slot > 0) gestorTMS.CancelarReservaSlot(numCamion, slot);
+            if (receptorM5 != null && slot > 0) receptorM5.CancelarReservaSlot(numCamion, slot);
             robot.AsignarMision(pedido, null, -1);
             return false;
         }
@@ -2235,7 +2471,10 @@ public class RobotManagerEVE : MonoBehaviour
         int camionAfectado = enZonaCamion ? DeterminarNumeroCamionPorAMR(objetivo) : 0;
 
         Pedido pedidoHuerfano = objetivo.ForzarFallaHardwareIrrecuperable(out RobotAMR.PalletEnPasillo palletDepositado);
-        EncolarCargaDeUnidadCaida(pedidoHuerfano, enZonaCamion ? null : palletDepositado);
+        if (!objetivo.TieneCargaRetenidaEnBahia)
+        {
+            EncolarCargaDeUnidadCaida(pedidoHuerfano, enZonaCamion ? null : palletDepositado);
+        }
 
         string contextoZona = enZonaCamion
             ? $"dentro de Muelle_Camion_0{camionAfectado} (bahía clausurada; intervención humana requerida)"
@@ -2255,7 +2494,7 @@ public class RobotManagerEVE : MonoBehaviour
 
         if (enZonaCamion)
         {
-            ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+            IReceptorMuelleM5 tms = ReceptorMuelleM5;
             tms?.ClausurarMuellePorIncidenteAMR(camionAfectado, $"Falla HW de {objetivo.idRobot} en bahía", out _);
             ReevaluarMuellesEnFlotaActiva();
         }
@@ -2662,11 +2901,16 @@ public class RobotManagerEVE : MonoBehaviour
         int camionAfectado = enZonaCamion ? DeterminarNumeroCamionPorAMR(objetivo) : 0;
 
         Pedido pedidoHuerfano = objetivo.ForzarApagadoCriticoBMS(out RobotAMR.PalletEnPasillo palletDepositado);
-        EncolarCargaDeUnidadCaida(pedidoHuerfano, enZonaCamion ? null : palletDepositado);
+        if (!objetivo.TieneCargaRetenidaEnBahia)
+        {
+            EncolarCargaDeUnidadCaida(pedidoHuerfano, enZonaCamion ? null : palletDepositado);
+        }
 
         string detallePallet = (!enZonaCamion && palletDepositado != null && palletDepositado.palletGO != null)
             ? $" Estiba {(pedidoHuerfano != null ? pedidoHuerfano.id_pallet : string.Empty)} depositada en pasillo para recolección."
-            : (enZonaCamion && pedidoHuerfano != null ? $" Pedido {pedidoHuerfano.id_pallet} reencolado sin reingresar a bahía clausurada." : string.Empty);
+            : (enZonaCamion && objetivo.TieneCargaRetenidaEnBahia && pedidoHuerfano != null
+                ? $" Estiba {pedidoHuerfano.id_pallet} retenida en bahía clausurada (se registrará como MERMA al despejar)."
+                : (enZonaCamion && pedidoHuerfano != null ? $" Pedido {pedidoHuerfano.id_pallet} reencolado sin reingresar a bahía clausurada." : string.Empty));
 
         string detalleRescate = enZonaCamion
             ? $"Varado en Muelle_Camion_0{camionAfectado} (vuelo dron restringido); bahía clausurada para despeje humano."
@@ -2676,7 +2920,7 @@ public class RobotManagerEVE : MonoBehaviour
 
         if (enZonaCamion)
         {
-            ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+            IReceptorMuelleM5 tms = ReceptorMuelleM5;
             tms?.ClausurarMuellePorIncidenteAMR(camionAfectado, $"Descarga <=3% de {objetivo.idRobot} en bahía/rampa", out _);
             ReevaluarMuellesEnFlotaActiva();
             GestorAudioSCADA.Instance?.ActivarAlarmaSonoraFabrica($"AMR {objetivo.idRobot} varado en Muelle 0{camionAfectado} (despeje humano requerido)");
@@ -3176,7 +3420,7 @@ public class RobotManagerEVE : MonoBehaviour
 
     public bool ConfirmarDespejeHumanoMuelleDesdeHUD(int numeroCamion = 0)
     {
-        ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ReceptorMuelleM5;
         if (tms == null) return false;
 
         int camionObjetivo = numeroCamion;
@@ -3197,7 +3441,13 @@ public class RobotManagerEVE : MonoBehaviour
             if (!r.EstaEnZonaCamionORampa()) continue;
             if (DeterminarNumeroCamionPorAMR(r) != camionObjetivo) continue;
 
-            r.LimpiarCargaRetenidaEnBahia();
+            Pedido pedidoRetenido = r.ConsumirCargaRetenidaEnBahia();
+            if (pedidoRetenido != null)
+            {
+                RegistrarSlotComoMerma(pedidoRetenido, $"Carga retenida retirada durante despeje humano en Muelle_Camion_0{camionObjetivo}");
+                palletsEnColaWMS = Mathf.Max(0, palletsEnColaWMS - 1);
+                FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.ActualizarResumenColaEnVivo(palletsEnColaWMS);
+            }
             if (r.estadoActual == RobotAMR.EstadoRobot.FueraDeServicio_Danado)
             {
                 Vector3 slotTecnico = ObtenerSiguienteSlotZonaTecnica(r);
@@ -3229,7 +3479,7 @@ public class RobotManagerEVE : MonoBehaviour
     private void EjecutarProtocoloInspeccionHumanaMuelle(RobotAMR amrEnCamion)
     {
         int camionAfectado = DeterminarNumeroCamionPorAMR(amrEnCamion);
-        ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ReceptorMuelleM5;
         int siguienteCamion = (camionAfectado % 3) + 1;
 
         if (tms != null)
@@ -3564,6 +3814,198 @@ public class RobotManagerEVE : MonoBehaviour
     }
 #endif
 
+    public static bool TryResolverContratoManifiesto(
+        Manifiesto lote,
+        bool eraArregloRaiz,
+        out TipoContratoManifiesto tipoContrato,
+        out string motivoError)
+    {
+        tipoContrato = TipoContratoManifiesto.Explicito;
+        motivoError = null;
+
+        if (lote == null)
+        {
+            motivoError = "Esquema inválido";
+            return false;
+        }
+
+        string declarado = string.IsNullOrWhiteSpace(lote.tipo_contrato)
+            ? string.Empty
+            : lote.tipo_contrato.Trim().ToUpperInvariant();
+
+        if (!string.IsNullOrEmpty(declarado))
+        {
+            if (declarado == Manifiesto.ContratoExplicito)
+            {
+                tipoContrato = TipoContratoManifiesto.Explicito;
+                return true;
+            }
+            if (declarado == Manifiesto.ContratoPlantilla || declarado == Manifiesto.ContratoDemanda)
+            {
+                tipoContrato = TipoContratoManifiesto.Plantilla;
+                return true;
+            }
+
+            motivoError = $"tipo_contrato inválido '{lote.tipo_contrato}' (use '{Manifiesto.ContratoExplicito}' o '{Manifiesto.ContratoPlantilla}').";
+            return false;
+        }
+
+        int countPedidos = lote.pedidos != null ? lote.pedidos.Count : 0;
+        if (eraArregloRaiz || (countPedidos > 0 && (lote.total_pallets <= 0 || lote.total_pallets == countPedidos)))
+        {
+            tipoContrato = TipoContratoManifiesto.Explicito;
+            return true;
+        }
+
+        if (lote.total_pallets > 0 && countPedidos != lote.total_pallets)
+        {
+            motivoError = $"Contrato ambiguo: declare tipo_contrato='{Manifiesto.ContratoPlantilla}' para lotes de volumen ({lote.total_pallets} pal con {countPedidos} plantilla(s)) o cumpla paridad 1:1.";
+            return false;
+        }
+
+        motivoError = "Esquema inválido";
+        return false;
+    }
+
+    public static bool TryValidarContratoReglasNegocio(
+        Manifiesto lote,
+        bool eraArregloRaiz,
+        List<Pedido> pedidosFallback,
+        bool exigirCoordenadasEnExplicito,
+        out TipoContratoManifiesto tipoContrato,
+        out string motivoError)
+    {
+        if (!TryResolverContratoManifiesto(lote, eraArregloRaiz, out tipoContrato, out motivoError))
+        {
+            return false;
+        }
+
+        if (tipoContrato == TipoContratoManifiesto.Explicito)
+        {
+            if (lote.pedidos == null || lote.pedidos.Count == 0)
+            {
+                motivoError = "Esquema inválido";
+                return false;
+            }
+            if (lote.total_pallets > 0 && lote.total_pallets != lote.pedidos.Count)
+            {
+                motivoError = $"Paridad 1:1 inválida: total_pallets ({lote.total_pallets}) != pedidos.Count ({lote.pedidos.Count}).";
+                return false;
+            }
+            if (lote.total_pallets <= 0)
+            {
+                lote.total_pallets = lote.pedidos.Count;
+            }
+
+            var idsVistos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var coordsVistas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            float sumaPesos = 0f;
+
+            for (int i = 0; i < lote.pedidos.Count; i++)
+            {
+                Pedido p = lote.pedidos[i];
+                if (p == null)
+                {
+                    motivoError = $"Esquema inválido: pedido #{i + 1} nulo.";
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(p.id_pallet))
+                {
+                    motivoError = "Esquema inválido: id_pallet obligatorio en contrato EXPLICITO.";
+                    return false;
+                }
+                if (!idsVistos.Add(p.id_pallet.Trim()))
+                {
+                    motivoError = $"Duplicado en contrato EXPLICITO: id_pallet '{p.id_pallet}' repetido.";
+                    return false;
+                }
+                if (exigirCoordenadasEnExplicito)
+                {
+                    if (string.IsNullOrWhiteSpace(p.coordenada_bodega))
+                    {
+                        motivoError = $"Esquema inválido: coordenada_bodega obligatoria para '{p.id_pallet}'.";
+                        return false;
+                    }
+                    if (!coordsVistas.Add(p.coordenada_bodega.Trim()))
+                    {
+                        motivoError = $"Duplicado en contrato EXPLICITO: coordenada '{p.coordenada_bodega}' repetida.";
+                        return false;
+                    }
+                }
+                if (float.IsNaN(p.peso_kg) || float.IsInfinity(p.peso_kg) ||
+                    p.peso_kg < Pedido.PesoMinimoIndustrialKg || p.peso_kg > Pedido.PesoMaximoIndustrialKg)
+                {
+                    motivoError = $"Peso inválido ({p.peso_kg:F1} kg) en '{p.id_pallet}': rango industrial permitido [{Pedido.PesoMinimoIndustrialKg:F0}, {Pedido.PesoMaximoIndustrialKg:F0}] kg.";
+                    return false;
+                }
+                sumaPesos += p.peso_kg;
+            }
+
+            if (lote.peso_total_kg > 0f && Mathf.Abs(lote.peso_total_kg - sumaPesos) > 1.0f)
+            {
+                motivoError = $"Inconsistencia de peso_total_kg: declarado {lote.peso_total_kg:F1} kg vs suma real {sumaPesos:F1} kg.";
+                return false;
+            }
+
+            return true;
+        }
+
+        // PLANTILLA / DEMANDA
+        if (lote.total_pallets <= 0)
+        {
+            motivoError = "Esquema inválido: total_pallets debe ser > 0 en contrato PLANTILLA.";
+            return false;
+        }
+
+        bool sinPedidos = lote.pedidos == null || lote.pedidos.Count == 0;
+        if (sinPedidos)
+        {
+            if (lote.usar_peso_inventario)
+            {
+                lote.pedidos = new List<Pedido>();
+            }
+            else if (pedidosFallback != null && pedidosFallback.Count > 0)
+            {
+                lote.pedidos = new List<Pedido>(pedidosFallback);
+            }
+            else
+            {
+                motivoError = "Esquema inválido";
+                return false;
+            }
+        }
+
+        if (lote.override_peso_kg != 0f &&
+            (float.IsNaN(lote.override_peso_kg) || float.IsInfinity(lote.override_peso_kg) ||
+             lote.override_peso_kg < Pedido.PesoMinimoIndustrialKg || lote.override_peso_kg > Pedido.PesoMaximoIndustrialKg))
+        {
+            motivoError = $"override_peso_kg inválido ({lote.override_peso_kg:F1} kg): rango permitido [{Pedido.PesoMinimoIndustrialKg:F0}, {Pedido.PesoMaximoIndustrialKg:F0}] kg.";
+            return false;
+        }
+
+        if (lote.pedidos != null)
+        {
+            for (int i = 0; i < lote.pedidos.Count; i++)
+            {
+                Pedido tpl = lote.pedidos[i];
+                if (tpl == null) continue;
+                if (float.IsNaN(tpl.peso_kg) || float.IsInfinity(tpl.peso_kg) || tpl.peso_kg < 0f)
+                {
+                    motivoError = $"Peso negativo o inválido ({tpl.peso_kg:F1} kg) en plantilla #{i + 1}.";
+                    return false;
+                }
+                if (!lote.usar_peso_inventario && lote.override_peso_kg == 0f && tpl.peso_kg != 0f &&
+                    (tpl.peso_kg < Pedido.PesoMinimoIndustrialKg || tpl.peso_kg > Pedido.PesoMaximoIndustrialKg))
+                {
+                    motivoError = $"Peso de plantilla inválido ({tpl.peso_kg:F1} kg): rango permitido [{Pedido.PesoMinimoIndustrialKg:F0}, {Pedido.PesoMaximoIndustrialKg:F0}] kg.";
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     public static bool TryParsearYValidarManifiesto(
         string json,
         List<Pedido> pedidosFallback,
@@ -3600,46 +4042,21 @@ public class RobotManagerEVE : MonoBehaviour
         try
         {
             Manifiesto lote = JsonUtility.FromJson<Manifiesto>(jsonLimpio);
-            bool sinPedidos = lote == null || lote.pedidos == null || lote.pedidos.Count == 0;
-            if (lote == null || (sinPedidos && lote.total_pallets <= 0))
+            if (lote == null)
             {
                 motivoError = "Esquema inválido";
                 return false;
             }
 
-            if (sinPedidos)
+            if (!TryValidarContratoReglasNegocio(
+                lote,
+                eraArregloRaiz,
+                pedidosFallback,
+                exigirCoordenadasEnExplicito: false,
+                out _,
+                out motivoError))
             {
-                if (pedidosFallback != null && pedidosFallback.Count > 0)
-                {
-                    lote.pedidos = new List<Pedido>(pedidosFallback);
-                }
-                else
-                {
-                    motivoError = "Esquema inválido";
-                    return false;
-                }
-            }
-            else
-            {
-                bool tieneCampoValido = false;
-                for (int i = 0; i < lote.pedidos.Count; i++)
-                {
-                    if (lote.pedidos[i] != null && !string.IsNullOrEmpty(lote.pedidos[i].id_pallet))
-                    {
-                        tieneCampoValido = true;
-                        break;
-                    }
-                }
-                if (!tieneCampoValido && lote.total_pallets <= 0)
-                {
-                    motivoError = "Esquema inválido";
-                    return false;
-                }
-
-                if (eraArregloRaiz && lote.total_pallets <= 0 && tieneCampoValido)
-                {
-                    lote.total_pallets = lote.pedidos.Count;
-                }
+                return false;
             }
 
             loteValido = lote;
@@ -3864,7 +4281,7 @@ public class RobotManagerEVE : MonoBehaviour
             return 0;
         }
 
-        ModuloDespachoTMS tms = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ReceptorMuelleM5;
         if (tms != null && tms.TodosLosMuellesClausuradosPorIncidente())
         {
             bloqueoAdmision = true;
@@ -4098,9 +4515,38 @@ public class RobotManagerEVE : MonoBehaviour
         return $"{hh:00}:{mm:00}";
     }
 
+    private static float CalcularPesoEvaluacionPedidos(List<Pedido> pedidos, Manifiesto loteFallback)
+    {
+        if (pedidos != null && pedidos.Count > 0)
+        {
+            float sumaReal = 0f;
+            int validosReal = 0;
+            for (int i = 0; i < pedidos.Count; i++)
+            {
+                Pedido p = pedidos[i];
+                if (p == null || p.peso_kg <= 0f) continue;
+                sumaReal += p.peso_kg;
+                validosReal++;
+            }
+            if (validosReal > 0)
+            {
+                return sumaReal / validosReal;
+            }
+        }
+        return CalcularPesoEvaluacionLote(loteFallback);
+    }
+
     private static float CalcularPesoEvaluacionLote(Manifiesto lote)
     {
-        if (lote == null || lote.pedidos == null || lote.pedidos.Count == 0)
+        if (lote == null)
+        {
+            return Pedido.PesoReferenciaBaseKg;
+        }
+        if (lote.override_peso_kg >= Pedido.PesoMinimoIndustrialKg && lote.override_peso_kg <= Pedido.PesoMaximoIndustrialKg)
+        {
+            return lote.override_peso_kg;
+        }
+        if (lote.pedidos == null || lote.pedidos.Count == 0)
         {
             return Pedido.PesoReferenciaBaseKg;
         }
@@ -4111,7 +4557,7 @@ public class RobotManagerEVE : MonoBehaviour
         {
             Pedido p = lote.pedidos[i];
             if (p == null || p.peso_kg <= 0f) continue;
-            suma += Mathf.Clamp(p.peso_kg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg);
+            suma += p.peso_kg;
             validos++;
         }
 
@@ -4704,16 +5150,33 @@ public class RobotManagerEVE : MonoBehaviour
         motivoRechazo = string.Empty;
         tituloPopupRechazo = string.Empty;
 
-        if (!inventarioEstanteriasActivo)
-        {
-            return true;
-        }
-
         if (lote == null || nuevosPallets <= 0)
         {
             tituloPopupRechazo = "Manifiesto inválido";
             motivoRechazo = "[RECHAZO INVENTARIO JSON]: El lote no contiene pallets válidos.";
             return false;
+        }
+
+        // Validación estricta del contrato (EXPLICITO 1:1 vs PLANTILLA) sin Clamp silencioso
+        if (!TryValidarContratoReglasNegocio(
+            lote,
+            eraArregloRaiz: false,
+            pedidosFallback: plantillaPedidosFisicos,
+            exigirCoordenadasEnExplicito: inventarioEstanteriasActivo,
+            out TipoContratoManifiesto tipoContrato,
+            out string errContrato))
+        {
+            tituloPopupRechazo = "Contrato JSON inválido";
+            string idLoteErr = !string.IsNullOrEmpty(lote.id_lote) ? lote.id_lote : "LOTE-ERP";
+            motivoRechazo =
+                $"[RECHAZO ATÓMICO JSON — CONTRATO INVÁLIDO] Lote '{idLoteErr}' rechazado completamente.\n" +
+                $"{errContrato}\nPolítica Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
+            return false;
+        }
+
+        if (!inventarioEstanteriasActivo)
+        {
+            return true;
         }
 
         string idLote = !string.IsNullOrEmpty(lote.id_lote) ? lote.id_lote : "LOTE-ERP";
@@ -4741,112 +5204,68 @@ public class RobotManagerEVE : MonoBehaviour
             }
         }
 
-        // 2. Verificar suficiencia global de stock físico disponible (peso de referencia 1,000 kg)
+        // 2. Verificar suficiencia global de stock físico disponible
         if (nuevosPallets > disponiblesTotales)
         {
             float cargaRefT = (nuevosPallets * Pedido.PesoReferenciaBaseKg) / 1000f;
             tituloPopupRechazo = "Stock insuficiente en bodega";
             motivoRechazo =
                 $"[RECHAZO ATÓMICO JSON — STOCK INSUFICIENTE] Lote '{idLote}' (+{nuevosPallets} pal ≈ {cargaRefT:F1} t base {Pedido.PesoReferenciaBaseKg:F0} kg/pal) rechazado completamente.\n" +
-                $"Stock disponible actual: {disponiblesTotales} pallets en {ordenEstantesOperativos.Count} estanterías (Reservados/Tránsito: {StockReservadoOEnTransito} | Entregados: {StockEntregadoTotal}).\n" +
+                $"Stock disponible actual: {disponiblesTotales} pallets en {ordenEstantesOperativos.Count} estanterías (Reservados/Tránsito: {StockReservadoOEnTransito} | Entregados: {StockEntregadoTotal} | Merma: {StockMermaTotal}).\n" +
                 "Política Todo-o-Nada: 0 pedidos añadidos a la cola WMS y stock existente sin cambios.";
             return false;
         }
 
-        // 3. Simular asignación exacta de slots sin mutar el estado hasta superar todas las compuertas
+        // 3. Simular asignación exacta de slots sin mutar estado hasta superar todas las compuertas
         pedidosPreparados = new List<Pedido>(nuevosPallets);
         slotsAReservar = new List<RegistroSlotInventario>(nuevosPallets);
         HashSet<string> elegidosEnLote = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        bool esManifiestoExplicito = lote.pedidos != null && lote.pedidos.Count >= nuevosPallets;
-
-        if (esManifiestoExplicito)
+        if (tipoContrato == TipoContratoManifiesto.Explicito)
         {
-            for (int i = 0; i < nuevosPallets; i++)
+            for (int i = 0; i < lote.pedidos.Count; i++)
             {
                 Pedido p = lote.pedidos[i];
-                RegistroSlotInventario regElegido = null;
-
-                if (p != null && !string.IsNullOrWhiteSpace(p.coordenada_bodega))
+                if (!inventarioSlotsBodega.TryGetValue(p.coordenada_bodega, out RegistroSlotInventario regExacto))
                 {
-                    if (inventarioSlotsBodega.TryGetValue(p.coordenada_bodega, out RegistroSlotInventario regExacto))
-                    {
-                        if (regExacto.Estado != EstadoSlotInventario.Disponible || elegidosEnLote.Contains(regExacto.Coordenada))
-                        {
-                            tituloPopupRechazo = "Stock agotado en coordenada";
-                            motivoRechazo =
-                                $"[RECHAZO ATÓMICO JSON — SLOT AGOTADO/DUPLICADO] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
-                                $"La coordenada '{p.coordenada_bodega}' (estantería {regExacto.IdEstante}) no tiene stock libre (estado: {regExacto.Estado}).\n" +
-                                "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
-                            pedidosPreparados = null;
-                            slotsAReservar = null;
-                            return false;
-                        }
-                        regElegido = regExacto;
-                    }
-                    else if (aliasEstantesOperativos.TryGetValue(p.coordenada_bodega, out string idEstanteSolicitado) &&
-                             slotsPorEstante.TryGetValue(idEstanteSolicitado, out List<RegistroSlotInventario> slotsEstante))
-                    {
-                        for (int s = 0; s < slotsEstante.Count; s++)
-                        {
-                            RegistroSlotInventario cand = slotsEstante[s];
-                            if (cand != null && cand.Estado == EstadoSlotInventario.Disponible && !elegidosEnLote.Contains(cand.Coordenada))
-                            {
-                                regElegido = cand;
-                                break;
-                            }
-                        }
-                        if (regElegido == null)
-                        {
-                            tituloPopupRechazo = "Stock agotado en estantería";
-                            motivoRechazo =
-                                $"[RECHAZO ATÓMICO JSON — ESTANTERÍA AGOTADA] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
-                                $"La estantería '{idEstanteSolicitado}' no tiene suficientes pallets disponibles para cubrir el lote completo.\n" +
-                                "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
-                            pedidosPreparados = null;
-                            slotsAReservar = null;
-                            return false;
-                        }
-                    }
-                }
-                else
-                {
-                    List<RegistroSlotInventario> disp = ConstruirListaDisponiblesBalanceada(null, elegidosEnLote);
-                    if (disp.Count > 0) regElegido = disp[0];
-                }
-
-                if (regElegido == null)
-                {
-                    tituloPopupRechazo = "Stock insuficiente en bodega";
-                    motivoRechazo = $"[RECHAZO ATÓMICO JSON — STOCK INSUFICIENTE] No fue posible asignar el pallet #{i + 1} del lote '{idLote}'. 0 pedidos añadidos.";
+                    tituloPopupRechazo = "Coordenada inexistente";
+                    motivoRechazo =
+                        $"[RECHAZO ATÓMICO JSON — COORDENADA INVÁLIDA] En contrato EXPLICITO la coordenada '{p.coordenada_bodega}' debe corresponder a un slot físico exacto.\n" +
+                        "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
                     pedidosPreparados = null;
                     slotsAReservar = null;
                     return false;
                 }
 
-                elegidosEnLote.Add(regElegido.Coordenada);
-                slotsAReservar.Add(regElegido);
+                if (regExacto.Estado != EstadoSlotInventario.Disponible || elegidosEnLote.Contains(regExacto.Coordenada))
+                {
+                    tituloPopupRechazo = "Stock agotado en coordenada";
+                    motivoRechazo =
+                        $"[RECHAZO ATÓMICO JSON — SLOT AGOTADO/DUPLICADO] Lote '{idLote}' (+{nuevosPallets} pal) rechazado completamente.\n" +
+                        $"La coordenada '{p.coordenada_bodega}' (estantería {regExacto.IdEstante}) no tiene stock libre (estado: {regExacto.Estado}).\n" +
+                        "Política Todo-o-Nada: 0 pedidos añadidos y stock existente sin cambios.";
+                    pedidosPreparados = null;
+                    slotsAReservar = null;
+                    return false;
+                }
 
-                float peso = (p != null && p.peso_kg > 0f)
-                    ? Mathf.Clamp(p.peso_kg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg)
-                    : Pedido.PesoReferenciaBaseKg;
-                string idPallet = (p != null && !string.IsNullOrEmpty(p.id_pallet))
-                    ? p.id_pallet
-                    : $"PAL-{8491 + indicePedidoActual + colaPedidosPendientesWMS.Count + i}";
+                elegidosEnLote.Add(regExacto.Coordenada);
+                slotsAReservar.Add(regExacto);
 
                 pedidosPreparados.Add(new Pedido
                 {
-                    id_pallet = idPallet,
-                    nombre_producto = (p != null && !string.IsNullOrEmpty(p.nombre_producto)) ? p.nombre_producto : "Carga Industrial",
-                    codigo_sku = (p != null && !string.IsNullOrEmpty(p.codigo_sku)) ? p.codigo_sku : "SKU-STD",
-                    peso_kg = peso,
-                    coordenada_bodega = regElegido.Coordenada
+                    id_pallet = p.id_pallet,
+                    id_pallet_stock = !string.IsNullOrEmpty(p.id_pallet_stock) ? p.id_pallet_stock : regExacto.IdPalletStock,
+                    nombre_producto = !string.IsNullOrEmpty(p.nombre_producto) ? p.nombre_producto : regExacto.NombreProducto,
+                    codigo_sku = !string.IsNullOrEmpty(p.codigo_sku) ? p.codigo_sku : regExacto.CodigoSKU,
+                    peso_kg = p.peso_kg,
+                    coordenada_bodega = regExacto.Coordenada
                 });
             }
         }
         else
         {
-            // Lote por volumen con plantilla (ej. lote_30_pallets.json): distribuir entre todas las estanterías operativas
+            // PLANTILLA / DEMANDA: distribuir balanceado entre estanterías operativas y heredar PesoRealKg salvo override válido
             List<string> preferidas = new List<string>();
             if (lote.pedidos != null)
             {
@@ -4881,17 +5300,29 @@ public class RobotManagerEVE : MonoBehaviour
                     ? plantillas[i % plantillas.Count]
                     : null;
 
-                float peso = (tpl != null && tpl.peso_kg > 0f)
-                    ? Mathf.Clamp(tpl.peso_kg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg)
-                    : GenerarPesoIndustrialPedido(indicePedidoActual + colaPedidosPendientesWMS.Count + i, semillaVariacionPeso);
+                bool heredaPesoInventario = lote.override_peso_kg <= 0f &&
+                                            (lote.usar_peso_inventario || tpl == null || tpl.peso_kg <= 0f);
+                float peso = lote.override_peso_kg > 0f
+                    ? lote.override_peso_kg
+                    : (heredaPesoInventario
+                        ? (reg.PesoRealKg > 0f ? reg.PesoRealKg : Pedido.PesoReferenciaBaseKg)
+                        : tpl.peso_kg);
+
+                string sku = heredaPesoInventario && !string.IsNullOrEmpty(reg.CodigoSKU)
+                    ? reg.CodigoSKU
+                    : ((tpl != null && !string.IsNullOrEmpty(tpl.codigo_sku)) ? tpl.codigo_sku : reg.CodigoSKU);
+                string nombre = heredaPesoInventario && !string.IsNullOrEmpty(reg.NombreProducto)
+                    ? reg.NombreProducto
+                    : ((tpl != null && !string.IsNullOrEmpty(tpl.nombre_producto)) ? tpl.nombre_producto : reg.NombreProducto);
 
                 string idPallet = $"PAL-{8491 + indicePedidoActual + colaPedidosPendientesWMS.Count + i}";
                 slotsAReservar.Add(reg);
                 pedidosPreparados.Add(new Pedido
                 {
                     id_pallet = idPallet,
-                    nombre_producto = (tpl != null && !string.IsNullOrEmpty(tpl.nombre_producto)) ? tpl.nombre_producto : "Carga Industrial",
-                    codigo_sku = (tpl != null && !string.IsNullOrEmpty(tpl.codigo_sku)) ? tpl.codigo_sku : "SKU-STD",
+                    id_pallet_stock = reg.IdPalletStock,
+                    nombre_producto = !string.IsNullOrEmpty(nombre) ? nombre : "Carga Industrial",
+                    codigo_sku = !string.IsNullOrEmpty(sku) ? sku : "SKU-STD",
                     peso_kg = peso,
                     coordenada_bodega = reg.Coordenada
                 });
@@ -4919,6 +5350,7 @@ public class RobotManagerEVE : MonoBehaviour
                 colaPedidosPendientesWMS.Add(ped);
             }
         }
+        DashboardUI.Instance?.RefrescarVistaInventarioBodegaSiAbierta();
     }
 
     public void EvaluarIngestaAutonoma(Manifiesto nuevoLote)
@@ -4959,7 +5391,7 @@ public class RobotManagerEVE : MonoBehaviour
             : (nuevoLote.pedidos != null ? nuevoLote.pedidos.Count : 0);
 
         ObtenerEstadoFlotaReal(out int amrsPisoDisponibles, out bool tieneSoporteDedicado);
-        ModuloDespachoTMS tmsActual = gestorTMS != null ? gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tmsActual = ReceptorMuelleM5;
         bool bloqueoMuelles = tmsActual != null &&
                               (tmsActual.TodosLosMuellesClausuradosPorIncidente() || !tmsActual.TieneAlgunMuelleOperativoSinBloqueoHumano());
         bool bloqueoSoporte = admisionNuevosPedidosBloqueada ||
@@ -5016,7 +5448,7 @@ public class RobotManagerEVE : MonoBehaviour
             return;
         }
 
-        float pesoEval = CalcularPesoEvaluacionLote(nuevoLote);
+        float pesoEval = CalcularPesoEvaluacionPedidos(pedidosPreparados, nuevoLote);
         float soc1 = robotAMR_01 != null ? robotAMR_01.bateriaActual : 80.0f;
         RobotAMR.EstadoRobot est1 = robotAMR_01 != null ? robotAMR_01.estadoActual : RobotAMR.EstadoRobot.Inactivo;
         bool deg1 = robotAMR_01 != null && robotAMR_01.EnPotenciaReducidaBateria;

@@ -200,6 +200,9 @@ public class RobotAMR : MonoBehaviour
     private GameObject palletActualGO;
     private GameObject stockOcultadoActual;
     private GameObject palletRetenidoEnBahia;
+    private Pedido pedidoRetenidoEnBahia;
+    public Pedido PedidoRetenidoEnBahia => pedidoRetenidoEnBahia;
+    public bool TieneCargaRetenidaEnBahia => palletRetenidoEnBahia != null || pedidoRetenidoEnBahia != null;
     private bool enEsperaMuelleAbierto = false;
     private bool enReservaBanca = false;
     private bool retiroABancaPendientePostEntrega = false;
@@ -281,6 +284,14 @@ public class RobotAMR : MonoBehaviour
             else DestroyImmediate(palletRetenidoEnBahia);
             palletRetenidoEnBahia = null;
         }
+        pedidoRetenidoEnBahia = null;
+    }
+
+    public Pedido ConsumirCargaRetenidaEnBahia()
+    {
+        Pedido pedido = pedidoRetenidoEnBahia;
+        LimpiarCargaRetenidaEnBahia();
+        return pedido;
     }
 
     [Header("Alineación Visual en Rampas (Cinemática Pura)")]
@@ -1604,9 +1615,19 @@ public class RobotAMR : MonoBehaviour
     public int slotLIFOAsignado = 0;
     public const float OffsetParadaRodillosCamion = 1.30f;
 
+    private IReceptorMuelleM5 ResolverReceptorMuelle()
+    {
+        if (managerEVE != null)
+        {
+            IReceptorMuelleM5 receptorEVE = managerEVE.ReceptorMuelleM5;
+            if (receptorEVE != null) return receptorEVE;
+        }
+        return ModuloDespachoTMS.Instance;
+    }
+
     public Vector3 ObtenerPosicionDescargaActiva()
     {
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if (tms != null)
         {
             int slotObjetivo = slotLIFOAsignado > 0 ? slotLIFOAsignado : tms.ObtenerSlotLIFOProyectado(numCamionAsignado);
@@ -1625,7 +1646,7 @@ public class RobotAMR : MonoBehaviour
     {
         if (slotLIFOAsignado <= 0) return;
 
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if (tms != null)
         {
             tms.CancelarReservaSlot(numCamionAsignado, slotLIFOAsignado);
@@ -1808,7 +1829,7 @@ public class RobotAMR : MonoBehaviour
     public bool EvaluarYActuarEscalon6(out string diagnostico)
     {
         escalon6Evaluado = true;
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
 
         if (TieneCargaFisica)
         {
@@ -1875,8 +1896,8 @@ public class RobotAMR : MonoBehaviour
 
     private bool CalcularViabilidadOperativa(Pedido pedido, Transform destino, out float bateriaRestanteEstimada)
     {
-        // Si la zona de transferencia o el slot LIFO no han sido resueltos aún, consultar al TMS
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        // Si la zona de transferencia o el slot LIFO no han sido resueltos aún, consultar al receptor TMS (M5)
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if ((zonaTransferencia == null || slotLIFOAsignado <= 0) && tms != null)
         {
             zonaTransferencia = tms.ConsultarMuelleDestino(pedido, out numCamionAsignado, out slotLIFOAsignado);
@@ -1948,7 +1969,7 @@ public class RobotAMR : MonoBehaviour
             return;
         }
 
-        ModuloDespachoTMS tmsCheck = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tmsCheck = ResolverReceptorMuelle();
         if (tmsCheck != null && !tmsCheck.TieneAlgunMuelleAbierto())
         {
             Debug.LogWarning($"[{idRobot}]: Misión diferida — todos los muelles TMS están cerrados/sellados o en inspección.");
@@ -2023,7 +2044,7 @@ public class RobotAMR : MonoBehaviour
         }
         if (estadoActual != EstadoRobot.Inactivo || paquete == null || paquete.pedido == null) return false;
 
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if (tms != null && !tms.TieneAlgunMuelleAbierto())
         {
             DashboardUI.Instance?.RegistrarLog($"<color=#F59E0B>[TMS BLOQUEO]:</color> Todos los muelles cerrados; recolección de {paquete.pedido.id_pallet} en espera.");
@@ -2319,6 +2340,7 @@ public class RobotAMR : MonoBehaviour
         if (EstaEnZonaCamionORampa())
         {
             palletRetenidoEnBahia = palletActualGO;
+            pedidoRetenidoEnBahia = pedidoActual;
             palletActualGO = null;
             stockOcultadoActual = null;
             return null;
@@ -3147,14 +3169,10 @@ public class RobotAMR : MonoBehaviour
         // Consultar muelle de destino únicamente si aún no hay reserva activa para esta misión
         if (zonaTransferencia == null || slotLIFOAsignado <= 0)
         {
-            if (managerEVE != null && managerEVE.gestorTMS != null)
+            IReceptorMuelleM5 receptorM5 = ResolverReceptorMuelle();
+            if (receptorM5 != null)
             {
-                Transform muelleDestino = managerEVE.gestorTMS.ConsultarMuelleDestino(pedidoActual, out numCamionAsignado, out slotLIFOAsignado);
-                if (muelleDestino != null) zonaTransferencia = muelleDestino;
-            }
-            else if (ModuloDespachoTMS.Instance != null)
-            {
-                Transform muelleDestino = ModuloDespachoTMS.Instance.ConsultarMuelleDestino(pedidoActual, out numCamionAsignado, out slotLIFOAsignado);
+                Transform muelleDestino = receptorM5.ConsultarMuelleDestino(pedidoActual, out numCamionAsignado, out slotLIFOAsignado);
                 if (muelleDestino != null) zonaTransferencia = muelleDestino;
             }
         }
@@ -3269,7 +3287,7 @@ public class RobotAMR : MonoBehaviour
             agente.isStopped = false;
         }
 
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if (tms != null && (zonaTransferencia == null || slotLIFOAsignado <= 0 || !tms.EstaMuelleAbiertoParaEntrega(numCamionAsignado)))
         {
             Transform muelleDestino = tms.ReasignarMuelleAbierto(pedidoActual, numCamionAsignado, slotLIFOAsignado, out numCamionAsignado, out slotLIFOAsignado);
@@ -3342,7 +3360,7 @@ public class RobotAMR : MonoBehaviour
         transform.rotation = Quaternion.identity;
 
         // b) 0.85s: Deslizamiento frontal por rodillos del pallet hacia destinoSlotLIFO mientras el AMR permanece inmóvil
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         Vector3 destinoSlotLIFO = ObtenerPosicionDescargaActiva();
         Quaternion rotacionSlot = zonaTransferencia != null ? zonaTransferencia.rotation : Quaternion.identity;
 
@@ -4250,7 +4268,7 @@ public class RobotAMR : MonoBehaviour
         if (estadoActual != EstadoRobot.Transportando && estadoActual != EstadoRobot.En_Transito) return false;
         if (transform.position.z > ZPieRampaCamion) return false;
 
-        ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+        IReceptorMuelleM5 tms = ResolverReceptorMuelle();
         if (tms == null || numCamionAsignado < 1 || numCamionAsignado > 3) return false;
 
         if (tms.EstaMuelleAbiertoParaEntrega(numCamionAsignado) && !enEsperaMuelleAbierto)
@@ -4604,7 +4622,7 @@ public class RobotAMR : MonoBehaviour
             // CRI-01 y MED-04: Detección de arribo exacto a la posición de parada previa al Slot LIFO (Offset 1.30m)
             if (!enEsperaMutex && !cediendoPasoAMR && zonaTransferencia != null && !agente.pathPending && agente.remainingDistance <= 0.15f && DistanciaPlanaADestinoAgente() <= 0.25f)
             {
-                ModuloDespachoTMS tms = (managerEVE != null && managerEVE.gestorTMS != null) ? managerEVE.gestorTMS : ModuloDespachoTMS.Instance;
+                IReceptorMuelleM5 tms = ResolverReceptorMuelle();
                 if (tms != null && !tms.EstaMuelleAbiertoParaEntrega(numCamionAsignado))
                 {
                     if (bateriaActual <= UmbralAlertaCritica6)

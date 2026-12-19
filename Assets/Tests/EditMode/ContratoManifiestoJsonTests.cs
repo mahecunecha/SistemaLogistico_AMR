@@ -32,9 +32,14 @@ namespace ProyectoBodega.Tests.EditMode
 
             var lotesEsperados = new[]
             {
-                (archivo: "lote_30_pallets.json", idLote: "LOTE-ERP-030", totalPallets: 30, pesoTotal: 25500f),
-                (archivo: "lote_260_pallets.json", idLote: "LOTE-ERP-260", totalPallets: 260, pesoTotal: 221000f),
-                (archivo: "lote_450_pallets.json", idLote: "LOTE-ERP-450", totalPallets: 450, pesoTotal: 382500f)
+                (archivo: "Bandeja_ERP/01_Operativos/lote_08_explicito_1a1.json", idLote: "LOTE-OP-EXP-008", tipo: Manifiesto.ContratoExplicito, totalPallets: 8, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/01_Operativos/lote_30_pallets.json", idLote: "LOTE-ERP-030", tipo: Manifiesto.ContratoPlantilla, totalPallets: 30, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/01_Operativos/lote_120_pallets_dual.json", idLote: "LOTE-ERP-120-DUAL", tipo: Manifiesto.ContratoPlantilla, totalPallets: 120, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/02_Pruebas_Filtros/lote_pesado_2amr_alerta78.json", idLote: "LOTE-ERP-060-PESADO-78", tipo: Manifiesto.ContratoPlantilla, totalPallets: 60, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/02_Pruebas_Filtros/lote_260_rechazo_sla.json", idLote: "LOTE-ERP-260", tipo: Manifiesto.ContratoPlantilla, totalPallets: 260, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/02_Pruebas_Filtros/lote_450_rechazo_sla.json", idLote: "LOTE-ERP-450", tipo: Manifiesto.ContratoPlantilla, totalPallets: 450, pedidosCount: 8),
+                (archivo: "Bandeja_ERP/02_Pruebas_Filtros/lote_360_rechazo_exceso_stock.json", idLote: "LOTE-ERP-360-EXCESO", tipo: Manifiesto.ContratoPlantilla, totalPallets: 360, pedidosCount: 3),
+                (archivo: "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_coordenada_inexistente.json", idLote: "LOTE-ERP-RECHAZO-COORD", tipo: Manifiesto.ContratoExplicito, totalPallets: 4, pedidosCount: 4)
             };
 
             for (int i = 0; i < lotesEsperados.Length; i++)
@@ -51,16 +56,28 @@ namespace ProyectoBodega.Tests.EditMode
 
                 Assert.IsTrue(ok, $"{esperado.archivo}: {err}");
                 Assert.AreEqual(esperado.idLote, lote.id_lote);
+                Assert.AreEqual(esperado.tipo, lote.tipo_contrato);
                 Assert.AreEqual(esperado.totalPallets, lote.total_pallets);
-                Assert.AreEqual(esperado.pesoTotal, lote.peso_total_kg, 1e-2f);
-                Assert.AreEqual(3, lote.pedidos.Count);
+                Assert.AreEqual(esperado.pedidosCount, lote.pedidos.Count);
             }
+
+            // El archivo de rechazo por peso inválido debe ser rechazado por TryParsearYValidarManifiesto (sin Clamp silencioso)
+            string rutaPesoInvalido = Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_peso_invalido.json");
+            Assert.IsTrue(File.Exists(rutaPesoInvalido));
+            bool okPesoInvalido = RobotManagerEVE.TryParsearYValidarManifiesto(
+                File.ReadAllText(rutaPesoInvalido),
+                null,
+                out _,
+                out string errPesoInvalido);
+            Assert.IsFalse(okPesoInvalido);
+            StringAssert.Contains("850", errPesoInvalido);
+            StringAssert.Contains("1250", errPesoInvalido);
         }
 
         [Test]
-        public void TryParsearYValidarManifiesto_LoteHibridoSinPedidos_RequiereFallbackValido()
+        public void TryParsearYValidarManifiesto_LotePlantillaSinPedidos_RequiereFallbackOUsarPesoInventario()
         {
-            const string jsonSoloTotal = "{\"id_lote\":\"LOTE-HYB\",\"total_pallets\":15,\"pedidos\":[]}";
+            const string jsonSoloTotal = "{\"tipo_contrato\":\"PLANTILLA\",\"id_lote\":\"LOTE-HYB\",\"total_pallets\":15,\"pedidos\":[]}";
 
             bool sinFallback = RobotManagerEVE.TryParsearYValidarManifiesto(
                 jsonSoloTotal,
@@ -93,6 +110,48 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.IsNotNull(loteConFallback);
             Assert.AreEqual(1, loteConFallback.pedidos.Count);
             Assert.AreEqual("PAL-FB-01", loteConFallback.pedidos[0].id_pallet);
+
+            const string jsonConInventario = "{\"tipo_contrato\":\"PLANTILLA\",\"id_lote\":\"LOTE-INV\",\"total_pallets\":12,\"usar_peso_inventario\":true,\"pedidos\":[]}";
+            bool okInv = RobotManagerEVE.TryParsearYValidarManifiesto(jsonConInventario, null, out Manifiesto loteInv, out string errInv);
+            Assert.IsTrue(okInv, errInv);
+            Assert.IsTrue(loteInv.usar_peso_inventario);
+            Assert.AreEqual(12, loteInv.total_pallets);
+        }
+
+        [Test]
+        public void TryParsearYValidarManifiesto_ReglasEstrictasExplicitoYPlantilla_RechazaAmbiguedadParidadDuplicadosYPesos()
+        {
+            // Contrato ambiguo (sin tipo_contrato y total_pallets != pedidos.Count)
+            const string ambiguo = "{\"id_lote\":\"AMB\",\"total_pallets\":30,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":1000,\"coordenada_bodega\":\"P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(ambiguo, null, out _, out string errAmb));
+            StringAssert.Contains("ambiguo", errAmb.ToLowerInvariant());
+
+            // Paridad 1:1 rota en EXPLICITO
+            const string paridadRota = "{\"tipo_contrato\":\"EXPLICITO\",\"id_lote\":\"PAR\",\"total_pallets\":3,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":1000,\"coordenada_bodega\":\"P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(paridadRota, null, out _, out string errPar));
+            StringAssert.Contains("Paridad", errPar);
+
+            // Duplicado de id_pallet en EXPLICITO
+            const string dupId = "{\"tipo_contrato\":\"EXPLICITO\",\"id_lote\":\"DUP\",\"total_pallets\":2,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":1000,\"coordenada_bodega\":\"E1-P1-C1-F1\"},{\"id_pallet\":\"P1\",\"peso_kg\":1000,\"coordenada_bodega\":\"E3-P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(dupId, null, out _, out string errDup));
+            StringAssert.Contains("Duplicado", errDup);
+
+            // Peso fuera de rango (<850 o >1250) en EXPLICITO (cero Clamp silencioso)
+            const string pesoBajo = "{\"tipo_contrato\":\"EXPLICITO\",\"id_lote\":\"PB\",\"total_pallets\":1,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":700,\"coordenada_bodega\":\"E1-P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(pesoBajo, null, out _, out _));
+
+            const string pesoAlto = "{\"tipo_contrato\":\"EXPLICITO\",\"id_lote\":\"PA\",\"total_pallets\":1,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":1350,\"coordenada_bodega\":\"E1-P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(pesoAlto, null, out _, out _));
+
+            // peso_total_kg inconsistente en EXPLICITO
+            const string pesoTotalMal = "{\"tipo_contrato\":\"EXPLICITO\",\"id_lote\":\"PT\",\"total_pallets\":1,\"peso_total_kg\":1200,\"pedidos\":[{\"id_pallet\":\"P1\",\"peso_kg\":1000,\"coordenada_bodega\":\"E1-P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(pesoTotalMal, null, out _, out string errPt));
+            StringAssert.Contains("peso_total_kg", errPt);
+
+            // override_peso_kg fuera de rango en PLANTILLA
+            const string ovMal = "{\"tipo_contrato\":\"PLANTILLA\",\"id_lote\":\"OV\",\"total_pallets\":10,\"override_peso_kg\":1500,\"pedidos\":[{\"id_pallet\":\"T1\",\"coordenada_bodega\":\"E1-P1-C1-F1\"}]}";
+            Assert.IsFalse(RobotManagerEVE.TryParsearYValidarManifiesto(ovMal, null, out _, out string errOv));
+            StringAssert.Contains("override_peso_kg", errOv);
         }
 
         [Test]
@@ -126,7 +185,7 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void TryParsearYValidarManifiesto_BomUtf8YArregloRaiz_DeserializaCorrectamente()
         {
-            string conBom = "\uFEFF" + File.ReadAllText(Path.Combine(Application.streamingAssetsPath, "lote_30_pallets.json"));
+            string conBom = "\uFEFF" + File.ReadAllText(Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP/01_Operativos/lote_30_pallets.json"));
             bool okBom = RobotManagerEVE.TryParsearYValidarManifiesto(conBom, null, out Manifiesto loteBom, out string errBom);
 
             Assert.IsTrue(okBom, errBom);

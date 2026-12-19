@@ -1,4 +1,8 @@
 {
+    "tipo_contrato": "EXPLICITO",
+    "id_lote": "MANIFIESTO-BASE-003",
+    "total_pallets": 3,
+    "peso_total_kg": 2620,
     "pedidos": [
         {
             "id_pallet": "PAL-8491",

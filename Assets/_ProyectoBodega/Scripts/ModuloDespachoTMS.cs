@@ -2,7 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
-public class ModuloDespachoTMS : MonoBehaviour
+public class ModuloDespachoTMS : MonoBehaviour, IReceptorMuelleM5
 {
     public static ModuloDespachoTMS Instance { get; private set; }
 
@@ -69,6 +69,7 @@ public class ModuloDespachoTMS : MonoBehaviour
         public int NumeroCamion;
         public int SlotLIFO;
         public string IdPallet;
+        public string IdPalletStock;
         public string Producto;
         public string SKU;
         public float PesoKg;
@@ -974,6 +975,9 @@ public class ModuloDespachoTMS : MonoBehaviour
             NumeroCamion = numeroCamion,
             SlotLIFO = slotRegistrado,
             IdPallet = !string.IsNullOrEmpty(pedido.id_pallet) ? pedido.id_pallet : "PAL-DESC",
+            IdPalletStock = !string.IsNullOrEmpty(pedido.id_pallet_stock)
+                ? pedido.id_pallet_stock
+                : (!string.IsNullOrEmpty(pedido.id_pallet) ? pedido.id_pallet : "STK-DESC"),
             Producto = !string.IsNullOrEmpty(pedido.nombre_producto) ? pedido.nombre_producto : "Carga Industrial",
             SKU = !string.IsNullOrEmpty(pedido.codigo_sku) ? pedido.codigo_sku : "SKU-STD",
             PesoKg = pedido.peso_kg,

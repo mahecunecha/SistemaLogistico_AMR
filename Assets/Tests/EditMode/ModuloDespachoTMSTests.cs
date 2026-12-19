@@ -296,5 +296,61 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.IsTrue(tms.EstaMuelleAbiertoParaEntrega(2));
             Assert.AreEqual(0, tms.ObtenerCantidadEstibasCamion(2));
         }
+
+        private class MockReceptorMuelleM5 : IReceptorMuelleM5
+        {
+            public event System.Action<Pedido, int, int> OnEstibaConfirmadaEnCamion;
+            public event System.Action OnMuellesDisponiblesNuevamente;
+            public event System.Action<int, bool, string> OnEstadoClausuraMuelleCambiado;
+
+            public int LlamadasRegistrarEstiba;
+
+            public bool TieneAlgunMuelleAbierto() => true;
+            public bool EstaMuelleAbiertoParaEntrega(int numeroCamion) => true;
+            public bool TodosLosMuellesClausuradosPorIncidente() => false;
+            public bool TieneAlgunMuelleOperativoSinBloqueoHumano() => true;
+            public bool TieneAlgunMuelleClausuradoOEnInspeccion(out int primerMuelleAfectado) { primerMuelleAfectado = 0; return false; }
+            public Transform ConsultarMuelleDestino(Pedido pedido, out int numeroCamion, out int slotLIFOProyectado) { numeroCamion = 1; slotLIFOProyectado = 1; return null; }
+            public Transform ReasignarMuelleAbierto(Pedido pedido, int numeroCamionAnterior, int slotAnterior, out int nuevoCamion, out int nuevoSlot) { nuevoCamion = 1; nuevoSlot = 1; return null; }
+            public void CancelarReservaSlot(int numeroCamion, int slotReservado) { }
+            public int ObtenerSlotLIFOProyectado(int numeroCamion) => 1;
+            public Vector3 ObtenerCoordenadaSlotLIFO(int numeroCamion, int slotLIFOProyectado) => Vector3.zero;
+            public int ClausurarMuellePorIncidenteAMR(int numeroCamionBloqueado, string motivo, out int siguienteCamionOperativo) { siguienteCamionOperativo = 2; OnEstadoClausuraMuelleCambiado?.Invoke(numeroCamionBloqueado, true, motivo); return 2; }
+            public bool ConfirmarDespejeHumanoMuelle(int numeroCamion = 0) { OnMuellesDisponiblesNuevamente?.Invoke(); return true; }
+            public void ReiniciarEstadoMuelles() { }
+
+            public void RegistrarEstibaEnCamion(
+                int numeroCamion, Pedido pedido, GameObject palletFisico, int slotAsignado = 0,
+                string idRobot = "", string idLote = "", string horaDespachoTurno = "",
+                float tiempoCicloRealSeg = 0f, float tiempoEsperaCicloSeg = 0f,
+                float bateriaAlEntregarPct = 0f, float eficienciaAlEntregarPct = 0f)
+            {
+                LlamadasRegistrarEstiba++;
+                OnEstibaConfirmadaEnCamion?.Invoke(pedido, numeroCamion, slotAsignado);
+            }
+        }
+
+        [Test]
+        public void FronteraM4M5_ModuloDespachoTMSImplementaIReceptorMuelleM5YEVEOperaConDoble()
+        {
+            Assert.IsInstanceOf<IReceptorMuelleM5>(tms);
+
+            GameObject goEve = CrearObjetoTemporal("Test_EVE_IReceptorM5");
+            RobotManagerEVE eve = goEve.AddComponent<RobotManagerEVE>();
+            GameObject slot = CrearObjetoTemporal("E1-P1-C1-F1");
+            eve.RegistrarInventarioLogico(new[] { ("E1-P1-C1-F1", "E1", slot.transform, (Transform)null) });
+
+            var mock = new MockReceptorMuelleM5();
+            eve.ConfigurarReceptorMuelleM5(mock);
+            Assert.AreSame(mock, eve.ReceptorMuelleM5);
+
+            var ped = CrearPedido("PAL-MOCK-01", 1000f);
+            ped.coordenada_bodega = "E1-P1-C1-F1";
+            mock.RegistrarEstibaEnCamion(1, ped, null, 1);
+
+            Assert.AreEqual(1, mock.LlamadasRegistrarEstiba);
+            Assert.IsTrue(eve.TryObtenerEstadoSlot("E1-P1-C1-F1", out var est));
+            Assert.AreEqual(RobotManagerEVE.EstadoSlotInventario.Entregado, est);
+        }
     }
 }

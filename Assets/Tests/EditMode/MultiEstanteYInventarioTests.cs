@@ -273,6 +273,7 @@ namespace ProyectoBodega.Tests.EditMode
             // 2. Rechazo atómico por falta de stock (pide 10 cuando solo hay 8)
             Manifiesto loteSinStock = new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = "LOTE-EXCESO-STOCK",
                 total_pallets = 10,
                 pedidos = new List<Pedido>
@@ -433,11 +434,12 @@ namespace ProyectoBodega.Tests.EditMode
             string bandejaDir = Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP");
             string[] jsonsBandeja =
             {
-                "lote_30_pallets.json",
-                "lote_120_pallets_dual.json",
-                "lote_pesado_2amr_alerta78.json",
-                "lote_rechazo_coordenada_inexistente.json",
-                "lote_360_rechazo_exceso_stock.json"
+                "01_Operativos/lote_08_explicito_1a1.json",
+                "01_Operativos/lote_30_pallets.json",
+                "01_Operativos/lote_120_pallets_dual.json",
+                "02_Pruebas_Filtros/lote_pesado_2amr_alerta78.json",
+                "02_Pruebas_Filtros/lote_rechazo_coordenada_inexistente.json",
+                "02_Pruebas_Filtros/lote_360_rechazo_exceso_stock.json"
             };
             var lotesParseados = new Dictionary<string, Manifiesto>();
             for (int i = 0; i < jsonsBandeja.Length; i++)
@@ -447,7 +449,7 @@ namespace ProyectoBodega.Tests.EditMode
                 Assert.IsTrue(
                     RobotManagerEVE.TryParsearYValidarManifiesto(File.ReadAllText(ruta), null, out Manifiesto m, out string err),
                     $"{jsonsBandeja[i]}: {err}");
-                lotesParseados[jsonsBandeja[i]] = m;
+                lotesParseados[Path.GetFileName(jsonsBandeja[i])] = m;
             }
 
             // 1. Rechazo atómico Todo o Nada por coordenada inexistente (E9-P1-C1-F1)
@@ -522,6 +524,7 @@ namespace ProyectoBodega.Tests.EditMode
 
             Manifiesto primerLote30 = new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = "LOTE-30-A",
                 total_pallets = 30,
                 peso_total_kg = 30000f,
@@ -539,6 +542,7 @@ namespace ProyectoBodega.Tests.EditMode
 
             Manifiesto segundoLote30 = new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = "LOTE-30-B",
                 total_pallets = 30,
                 peso_total_kg = 30000f,
@@ -590,7 +594,7 @@ namespace ProyectoBodega.Tests.EditMode
 
                 RegistrarInventario336Slots(eve);
 
-                string rutaPesado = Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP", "lote_pesado_2amr_alerta78.json");
+                string rutaPesado = Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP", "02_Pruebas_Filtros", "lote_pesado_2amr_alerta78.json");
                 Assert.IsTrue(File.Exists(rutaPesado));
                 Assert.IsTrue(RobotManagerEVE.TryParsearYValidarManifiesto(File.ReadAllText(rutaPesado), null, out Manifiesto lotePesado, out string err), err);
 
@@ -666,6 +670,78 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.GreaterOrEqual(nodos.Count, 4);
             Assert.AreEqual(-36.20f, nodos[1].x, 0.25f);
             Assert.AreEqual(-34.00f, nodos[1].z, 0.25f);
+        }
+
+        [Test]
+        public void Catalogo336PesosVariados_PlantillaHeredaPesoRealYBalanceConMermaCierraExacto()
+        {
+            ModuloDespachoTMS tms = CrearObjeto("Test_TMS_M1Cat").AddComponent<ModuloDespachoTMS>();
+            tms.muelleCamion01 = CrearObjeto("M1_M1Cat").transform;
+            tms.muelleCamion02 = CrearObjeto("M2_M1Cat").transform;
+            tms.muelleCamion03 = CrearObjeto("M3_M1Cat").transform;
+
+            RobotManagerEVE eve = CrearObjeto("Test_EVE_M1Cat").AddComponent<RobotManagerEVE>();
+            eve.gestorTMS = tms;
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
+            tms.OnEstibaConfirmadaEnCamion += (ped, cam, slot) => eve.ConfirmarDescuentoSlotEntregado(ped);
+
+            RegistrarInventario336Slots(eve);
+            Assert.AreEqual(336, eve.CapacidadTotalInventarioSlots);
+
+            // Verificar unicidad de IdPalletStock, rango [850, 1250] y media exacta ~1,000 kg en catálogo 336
+            var idsStock = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            var pesosDistintos = new HashSet<float>();
+            double sumaPesos = 0d;
+            foreach (var kvp in eve.InventarioSlotsBodega)
+            {
+                var reg = kvp.Value;
+                Assert.IsNotEmpty(reg.IdPalletStock);
+                Assert.IsTrue(idsStock.Add(reg.IdPalletStock), $"IdPalletStock duplicado: {reg.IdPalletStock}");
+                Assert.IsNotEmpty(reg.CodigoSKU);
+                Assert.IsNotEmpty(reg.NombreProducto);
+                Assert.GreaterOrEqual(reg.PesoRealKg, Pedido.PesoMinimoIndustrialKg);
+                Assert.LessOrEqual(reg.PesoRealKg, Pedido.PesoMaximoIndustrialKg);
+                pesosDistintos.Add(reg.PesoRealKg);
+                sumaPesos += reg.PesoRealKg;
+            }
+            Assert.GreaterOrEqual(pesosDistintos.Count, 10);
+            Assert.AreEqual(1000.0, sumaPesos / 336.0, 1e-2);
+
+            // Ingesta PLANTILLA con usar_peso_inventario=true hereda pesos variados (no se aplana a 1000 kg)
+            string rutaLote30 = Path.Combine(Application.streamingAssetsPath, "Bandeja_ERP", "01_Operativos", "lote_30_pallets.json");
+            Assert.IsTrue(RobotManagerEVE.TryParsearYValidarManifiesto(File.ReadAllText(rutaLote30), null, out Manifiesto lote30, out string err30), err30);
+            eve.EvaluarIngestaAutonoma(lote30);
+            Assert.AreEqual(30, eve.ColaPedidosPendientesWMS.Count);
+
+            var pesosEnCola = new HashSet<float>();
+            for (int i = 0; i < eve.ColaPedidosPendientesWMS.Count; i++)
+            {
+                Pedido p = eve.ColaPedidosPendientesWMS[i];
+                Assert.IsNotEmpty(p.id_pallet_stock);
+                Assert.IsTrue(eve.TryObtenerRegistroSlot(p.coordenada_bodega, out var regSlot));
+                Assert.AreEqual(regSlot.PesoRealKg, p.peso_kg, 1e-3f);
+                pesosEnCola.Add(p.peso_kg);
+            }
+            Assert.Greater(pesosEnCola.Count, 1, "Los pesos heredados del inventario no deben aplanarse a un único valor.");
+
+            // Transición Reservado -> EnTransito -> Entregado y otro Reservado -> EnTransito -> Merma
+            Pedido pEntregar = eve.ColaPedidosPendientesWMS[0];
+            Pedido pMerma = eve.ColaPedidosPendientesWMS[1];
+            eve.NotificarSlotExtraidoEnTransito(pEntregar);
+            tms.ConsultarMuelleDestino(pEntregar, out int cEnt, out int sEnt);
+            tms.RegistrarEstibaEnCamion(cEnt, pEntregar, null, sEnt);
+
+            eve.NotificarSlotExtraidoEnTransito(pMerma);
+            Assert.IsTrue(eve.RegistrarSlotComoMerma(pMerma, "Carga dañada en bahía durante prueba M1"));
+
+            var balance = eve.ObtenerBalanceInventarioTurno();
+            Assert.AreEqual(336, balance.StockInicial);
+            Assert.AreEqual(306, balance.EnRack);
+            Assert.AreEqual(28, balance.Reservado);
+            Assert.AreEqual(0, balance.EnTransito);
+            Assert.AreEqual(1, balance.Entregado);
+            Assert.AreEqual(1, balance.Merma);
+            Assert.IsTrue(balance.BalanceCerradoOk);
         }
     }
 }
