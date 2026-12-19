@@ -136,6 +136,21 @@ namespace ProyectoBodega.Tests.EditMode
 
                 Assert.IsNull(GameObject.Find("Slider_Velocidad_AMR"), "Slider_Velocidad_AMR huérfano debe haberse retirado.");
                 Assert.IsNull(GameObject.Find("Grupo_Velocidad_AMR"), "Grupo_Velocidad_AMR huérfano debe haberse retirado.");
+
+                // Verificar vista de consulta de inventario M1 en DashboardUI
+                GameObject goDash = GameObject.Find("UI_Dashboard_Corporativo");
+                Assert.IsNotNull(goDash, "Falta UI_Dashboard_Corporativo.");
+                DashboardUI dash = goDash.GetComponent<DashboardUI>();
+                Assert.IsNotNull(dash, "Falta componente DashboardUI.");
+                Assert.IsNotNull(dash.btnInventarioBodega, "Falta enlace btnInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.panelInventarioBodega, "Falta enlace panelInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.scrollInventarioBodega, "Falta enlace scrollInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.contentInventarioBodega, "Falta enlace contentInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.txtTituloInventarioBodega, "Falta enlace txtTituloInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.txtResumenInventarioBodega, "Falta enlace txtResumenInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.txtListadoInventarioBodega, "Falta enlace txtListadoInventarioBodega en DashboardUI.");
+                Assert.IsNotNull(dash.btnCerrarInventarioBodega, "Falta enlace btnCerrarInventarioBodega en DashboardUI.");
+                Assert.IsFalse(dash.panelInventarioBodega.activeSelf, "Panel_Inventario_Bodega debe iniciar cerrado.");
             });
         }
     }

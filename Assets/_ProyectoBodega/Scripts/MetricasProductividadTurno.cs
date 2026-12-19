@@ -219,6 +219,12 @@ public class ResumenCorridaJsonDTO
     public float pct_cumplimiento_cola;
     public int stock_inicial;
     public int stock_restante;
+    public int stock_en_rack;
+    public int stock_reservado;
+    public int stock_en_transito;
+    public int stock_entregado;
+    public int stock_merma;
+    public bool balance_inventario_ok;
     public float throughput_real_pal_h;
     public float tasa_teorica_flota_pal_h;
     public float eta_cola_final_h;

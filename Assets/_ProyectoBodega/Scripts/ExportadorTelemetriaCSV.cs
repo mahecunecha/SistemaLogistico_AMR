@@ -69,7 +69,13 @@ public static class ExportadorTelemetriaCSV
         "dron_rescates_amr",
         "dron_traslados_zona_tecnica",
         "dron_tiempo_vuelo_seg",
-        "alertas_buzon_total"
+        "alertas_buzon_total",
+        "stock_en_rack",
+        "stock_reservado",
+        "stock_en_transito",
+        "stock_entregado",
+        "stock_merma",
+        "balance_inventario_ok"
     };
 
     public static string ResolverDirectorioBaseReportes(string directorioBasePersonalizado = null)
@@ -194,6 +200,20 @@ public static class ExportadorTelemetriaCSV
         {
             stockInicial = eve.CapacidadTotalInventarioSlots;
         }
+        RobotManagerEVE.BalanceInventarioTurno balanceInv = eve != null
+            ? eve.ObtenerBalanceInventarioTurno()
+            : default;
+        if (eve != null && eve.InventarioEstanteriasActivo)
+        {
+            stockInicial = balanceInv.StockInicial;
+            stockRestante = balanceInv.EnRack;
+        }
+        else if (eve != null)
+        {
+            balanceInv.StockInicial = stockInicial;
+            balanceInv.EnRack = stockRestante;
+        }
+        bool balanceInventarioOk = balanceInv.BalanceCerradoOk;
 
         float throughputReal = palletsEntregados > 0
             ? (horasOperadas > 0.001f ? (palletsEntregados / horasOperadas) : 0f)
@@ -391,7 +411,13 @@ public static class ExportadorTelemetriaCSV
             dronRescates.ToString(inv),
             dronTraslados.ToString(inv),
             FormatearFloat(dronVueloSeg, inv, "F2"),
-            alertasBuzonTotal.ToString(inv)
+            alertasBuzonTotal.ToString(inv),
+            balanceInv.EnRack.ToString(inv),
+            balanceInv.Reservado.ToString(inv),
+            balanceInv.EnTransito.ToString(inv),
+            balanceInv.Entregado.ToString(inv),
+            balanceInv.Merma.ToString(inv),
+            balanceInventarioOk ? "TRUE" : "FALSE"
         };
 
         // 1. resumen_turno.csv
@@ -451,7 +477,7 @@ public static class ExportadorTelemetriaCSV
 
         // 3. detalle_ciclos_estibas.csv
         var sbDetalle = new StringBuilder(4096);
-        sbDetalle.AppendLine("run_id,indice_entrega,timestamp_entrega,hora_despacho_turno,id_lote,id_robot,id_pallet,sku,producto,peso_kg,coordenada_origen,estante_origen,numero_muelle,id_camion_secuencial,slot_lifo,tiempo_ciclo_real_seg,tiempo_ciclo_teorico_seg,tiempo_espera_ciclo_seg,bateria_al_entregar_pct,eficiencia_al_entregar_pct");
+        sbDetalle.AppendLine("run_id,indice_entrega,timestamp_entrega,hora_despacho_turno,id_lote,id_robot,id_pallet,sku,producto,peso_kg,coordenada_origen,estante_origen,numero_muelle,id_camion_secuencial,slot_lifo,tiempo_ciclo_real_seg,tiempo_ciclo_teorico_seg,tiempo_espera_ciclo_seg,bateria_al_entregar_pct,eficiencia_al_entregar_pct,id_pallet_stock");
         if (tms != null && tms.HistorialEstibasTurno != null)
         {
             IReadOnlyList<ModuloDespachoTMS.RegistroEstibaTurno> estibas = tms.HistorialEstibasTurno;
@@ -484,7 +510,8 @@ public static class ExportadorTelemetriaCSV
                     FormatearFloat(reg.TiempoCicloTeoricoSeg, inv, "F2"),
                     FormatearFloat(reg.TiempoEsperaCicloSeg, inv, "F2"),
                     FormatearFloat(reg.BateriaAlEntregarPct, inv, "F2"),
-                    FormatearFloat(reg.EficienciaAlEntregarPct, inv, "F2"));
+                    FormatearFloat(reg.EficienciaAlEntregarPct, inv, "F2"),
+                    reg.IdPalletStock ?? string.Empty);
             }
         }
         File.WriteAllText(rutaDetalleCiclos, sbDetalle.ToString(), Utf8ConBom);
@@ -533,6 +560,12 @@ public static class ExportadorTelemetriaCSV
             pct_cumplimiento_cola = pctCumplimientoCola,
             stock_inicial = stockInicial,
             stock_restante = stockRestante,
+            stock_en_rack = balanceInv.EnRack,
+            stock_reservado = balanceInv.Reservado,
+            stock_en_transito = balanceInv.EnTransito,
+            stock_entregado = balanceInv.Entregado,
+            stock_merma = balanceInv.Merma,
+            balance_inventario_ok = balanceInventarioOk,
             throughput_real_pal_h = throughputReal,
             tasa_teorica_flota_pal_h = tasaTeoricaPalH,
             eta_cola_final_h = float.IsInfinity(etaColaFinal) ? -1f : etaColaFinal,
@@ -571,13 +604,31 @@ public static class ExportadorTelemetriaCSV
         };
         File.WriteAllText(rutaResumenJson, JsonUtility.ToJson(dtoJson, true), Utf8ConBom);
 
-        // 6. historico_turnos.csv acumulativo (1 fila plana por corrida)
+        // 6. historico_turnos.csv acumulativo (1 fila plana por corrida, protegiendo cambios de esquema)
         if (registrarEnHistorico)
         {
-            bool necesitaCabecera = !File.Exists(rutaHistoricoTurnos) || new FileInfo(rutaHistoricoTurnos).Length == 0;
-            if (necesitaCabecera)
+            string cabeceraEsperada = ConstruirLineaCSV(ColumnasResumenTurno);
+            bool archivoExiste = File.Exists(rutaHistoricoTurnos) && new FileInfo(rutaHistoricoTurnos).Length > 0;
+            if (archivoExiste)
             {
-                File.WriteAllText(rutaHistoricoTurnos, ConstruirLineaCSV(ColumnasResumenTurno) + Environment.NewLine, Utf8ConBom);
+                string primeraLinea = string.Empty;
+                using (var sr = new StreamReader(rutaHistoricoTurnos, Utf8ConBom, detectEncodingFromByteOrderMarks: true))
+                {
+                    primeraLinea = sr.ReadLine() ?? string.Empty;
+                }
+                if (!string.Equals(primeraLinea.TrimStart('\uFEFF'), cabeceraEsperada, StringComparison.Ordinal))
+                {
+                    string backupRuta = Path.Combine(
+                        carpetaBase,
+                        $"historico_turnos_legacy_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+                    File.Move(rutaHistoricoTurnos, backupRuta);
+                    Debug.LogWarning($"[ExportadorProductividad]: Cambio de esquema detectado en historico_turnos.csv; histórico previo respaldado en '{backupRuta}'.");
+                    archivoExiste = false;
+                }
+            }
+            if (!archivoExiste)
+            {
+                File.WriteAllText(rutaHistoricoTurnos, cabeceraEsperada + Environment.NewLine, Utf8ConBom);
             }
             File.AppendAllText(rutaHistoricoTurnos, ConstruirLineaCSV(valoresResumenTurno) + Environment.NewLine, Utf8SinBom);
             totalFilasExportadas++;

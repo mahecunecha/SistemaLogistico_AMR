@@ -149,14 +149,17 @@ public class GeneradorTablaManifiesto : MonoBehaviour
         if (filaPrefab == null || contenedorFilas == null) return;
 
         int numeroPallet = contadorCorrelativoPallet++;
+        string idMostrado = (plantilla != null && !string.IsNullOrEmpty(plantilla.id_pallet))
+            ? plantilla.id_pallet
+            : $"PAL-{numeroPallet}";
         GameObject nuevaFila = Instantiate(filaPrefab, contenedorFilas);
-        nuevaFila.name = $"Fila_PAL_{numeroPallet}";
+        nuevaFila.name = $"Fila_{idMostrado}";
         AsegurarAlturaFila(nuevaFila);
 
         TextMeshProUGUI[] columnas = nuevaFila.GetComponentsInChildren<TextMeshProUGUI>();
         if (columnas.Length >= 5)
         {
-            columnas[0].text = $"PAL-{numeroPallet}";
+            columnas[0].text = idMostrado;
             columnas[1].text = plantilla != null && !string.IsNullOrEmpty(plantilla.nombre_producto) ? plantilla.nombre_producto : "Carga Industrial";
             columnas[2].text = plantilla != null && !string.IsNullOrEmpty(plantilla.codigo_sku) ? plantilla.codigo_sku : "SKU-STD";
             float peso = plantilla != null && plantilla.peso_kg > 0f ? plantilla.peso_kg : Pedido.PesoReferenciaBaseKg;
@@ -250,10 +253,36 @@ public class GeneradorTablaManifiesto : MonoBehaviour
 
             if (columnasResumenLote != null && columnasResumenLote.Length >= 5)
             {
+                float pesoResumenKg = sinInstanciar * Pedido.PesoReferenciaBaseKg;
+                RobotManagerEVE eve = RobotManagerEVE.Instance;
+                if (eve != null && eve.ColaPedidosPendientesWMS != null && eve.ColaPedidosPendientesWMS.Count > 0)
+                {
+                    var cola = eve.ColaPedidosPendientesWMS;
+                    int tomar = Mathf.Min(sinInstanciar, cola.Count);
+                    float sumaCola = 0f;
+                    for (int i = cola.Count - tomar; i < cola.Count; i++)
+                    {
+                        if (cola[i] != null && cola[i].peso_kg > 0f)
+                        {
+                            sumaCola += cola[i].peso_kg;
+                        }
+                        else
+                        {
+                            sumaCola += Pedido.PesoReferenciaBaseKg;
+                        }
+                    }
+                    if (tomar < sinInstanciar)
+                    {
+                        float promedio = tomar > 0 ? (sumaCola / tomar) : Pedido.PesoReferenciaBaseKg;
+                        sumaCola += (sinInstanciar - tomar) * promedio;
+                    }
+                    pesoResumenKg = sumaCola;
+                }
+
                 columnasResumenLote[0].text = $"+{sinInstanciar} EN COLA WMS";
                 columnasResumenLote[1].text = "Lote ERP";
                 columnasResumenLote[2].text = "CONSOLIDADO";
-                columnasResumenLote[3].text = $"{sinInstanciar * Pedido.PesoReferenciaBaseKg:F0} kg";
+                columnasResumenLote[3].text = $"{pesoResumenKg:F0} kg";
                 for (int c = 0; c < 4; c++)
                 {
                     if (columnasResumenLote[c] == null) continue;

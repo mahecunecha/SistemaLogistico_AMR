@@ -111,6 +111,7 @@ namespace ProyectoBodega.Tests.EditMode
         {
             return new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = idLote,
                 total_pallets = totalPallets,
                 peso_total_kg = totalPallets * 950f,
@@ -383,6 +384,64 @@ namespace ProyectoBodega.Tests.EditMode
             string rutaResuelta = ExportadorTelemetriaCSV.ResolverDirectorioBaseReportes(rutaIlegal);
             string esperadaDefecto = Path.Combine(Application.persistentDataPath, "Reportes_SCADA");
             Assert.AreEqual(Path.GetFullPath(esperadaDefecto), Path.GetFullPath(rutaResuelta));
+        }
+
+        [Test]
+        public void ExportarPaqueteProductividad_BalanceInventarioConMermaYIdPalletStock_Mantiene8ColsEnEventos()
+        {
+            RobotManagerEVE eve = CrearEVE(out ModuloDespachoTMS tms, out _, out _);
+            eve.GenerarNuevoRunId();
+
+            GameObject slot1 = new GameObject("E1-P1-C1-F1");
+            GameObject slot2 = new GameObject("E3-P1-C1-F1");
+            GameObject slot3 = new GameObject("E4-P1-C1-F1");
+            objetosTemporales.Add(slot1);
+            objetosTemporales.Add(slot2);
+            objetosTemporales.Add(slot3);
+
+            eve.RegistrarInventarioLogico(new[]
+            {
+                ("E1-P1-C1-F1", "E1", slot1.transform, (Transform)null),
+                ("E3-P1-C1-F1", "E3", slot2.transform, (Transform)null),
+                ("E4-P1-C1-F1", "E4", slot3.transform, (Transform)null)
+            });
+
+            Assert.IsTrue(eve.TryObtenerRegistroSlot("E1-P1-C1-F1", out var r1));
+            Assert.IsTrue(eve.TryObtenerRegistroSlot("E3-P1-C1-F1", out var r2));
+
+            Pedido pEnt = new Pedido { id_pallet = "ORD-1", id_pallet_stock = r1.IdPalletStock, peso_kg = r1.PesoRealKg, coordenada_bodega = r1.Coordenada, codigo_sku = r1.CodigoSKU, nombre_producto = r1.NombreProducto };
+            Pedido pMer = new Pedido { id_pallet = "ORD-2", id_pallet_stock = r2.IdPalletStock, peso_kg = r2.PesoRealKg, coordenada_bodega = r2.Coordenada, codigo_sku = r2.CodigoSKU, nombre_producto = r2.NombreProducto };
+
+            eve.NotificarSlotExtraidoEnTransito(pEnt);
+            tms.RegistrarEstibaEnCamion(1, pEnt, null, slotAsignado: 1, idRobot: "AMR-01");
+            eve.ConfirmarDescuentoSlotEntregado(pEnt);
+            eve.NotificarSlotExtraidoEnTransito(pMer);
+            Assert.IsTrue(eve.RegistrarSlotComoMerma(pMer, "Dano en descarga muelle"));
+
+            ResultadoExportacionProductividad res = ExportadorTelemetriaCSV.ExportarPaqueteProductividad(
+                out _,
+                motivoDisparo: "TEST_BALANCE_MERMA",
+                directorioBasePersonalizado: directorioTempTests,
+                registrarEnHistorico: true,
+                notificarUI: false);
+
+            ResumenCorridaJsonDTO dto = JsonUtility.FromJson<ResumenCorridaJsonDTO>(
+                File.ReadAllText(res.RutaResumenJSON, new UTF8Encoding(true)));
+            Assert.AreEqual(3, dto.stock_inicial);
+            Assert.AreEqual(1, dto.stock_restante);
+            Assert.AreEqual(1, dto.stock_en_rack);
+            Assert.AreEqual(0, dto.stock_reservado);
+            Assert.AreEqual(0, dto.stock_en_transito);
+            Assert.AreEqual(1, dto.stock_entregado);
+            Assert.AreEqual(1, dto.stock_merma);
+            Assert.IsTrue(dto.balance_inventario_ok);
+
+            List<List<string>> filasDetalle = ParsearCSV(res.RutaDetalleCiclosCSV);
+            Assert.AreEqual("id_pallet_stock", filasDetalle[0][filasDetalle[0].Count - 1]);
+            Assert.AreEqual(r1.IdPalletStock, filasDetalle[1][filasDetalle[1].Count - 1]);
+
+            List<List<string>> filasEventos = ParsearCSV(res.RutaEventosBuzonCSV);
+            Assert.AreEqual(8, filasEventos[0].Count, "eventos_y_buzon.csv debe conservar exactamente 8 columnas.");
         }
     }
 }

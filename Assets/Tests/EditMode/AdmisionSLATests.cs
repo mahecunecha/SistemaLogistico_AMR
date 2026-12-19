@@ -37,6 +37,7 @@ namespace ProyectoBodega.Tests.EditMode
         {
             return new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = idLote,
                 total_pallets = totalPallets,
                 peso_total_kg = totalPallets * 850f,
@@ -322,6 +323,7 @@ namespace ProyectoBodega.Tests.EditMode
             RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f); // Restan 5.0h
             Manifiesto lote30Base = new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = "LOTE-30-BASE",
                 total_pallets = 30,
                 peso_total_kg = 30000f,
@@ -370,6 +372,7 @@ namespace ProyectoBodega.Tests.EditMode
             RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f); // Restan 5.0h
             Manifiesto lote30Pesado = new Manifiesto
             {
+                tipo_contrato = Manifiesto.ContratoPlantilla,
                 id_lote = "LOTE-30-PESADO",
                 total_pallets = 30,
                 peso_total_kg = 37500f,

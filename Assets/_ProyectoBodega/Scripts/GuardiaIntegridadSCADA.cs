@@ -24,9 +24,15 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
     public string[] archivosJsonRequeridos =
     {
         "manifiesto.json",
-        "lote_30_pallets.json",
-        "lote_260_pallets.json",
-        "lote_450_pallets.json"
+        "Bandeja_ERP/01_Operativos/lote_08_explicito_1a1.json",
+        "Bandeja_ERP/01_Operativos/lote_30_pallets.json",
+        "Bandeja_ERP/01_Operativos/lote_120_pallets_dual.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_pesado_2amr_alerta78.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_260_rechazo_sla.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_450_rechazo_sla.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_360_rechazo_exceso_stock.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_coordenada_inexistente.json",
+        "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_peso_invalido.json"
     };
 
     [Header("Ejecución Automática")]
@@ -272,9 +278,15 @@ public class GuardiaIntegridadSCADA : MonoBehaviour
         return new[]
         {
             "manifiesto.json",
-            "lote_30_pallets.json",
-            "lote_260_pallets.json",
-            "lote_450_pallets.json"
+            "Bandeja_ERP/01_Operativos/lote_08_explicito_1a1.json",
+            "Bandeja_ERP/01_Operativos/lote_30_pallets.json",
+            "Bandeja_ERP/01_Operativos/lote_120_pallets_dual.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_pesado_2amr_alerta78.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_260_rechazo_sla.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_450_rechazo_sla.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_360_rechazo_exceso_stock.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_coordenada_inexistente.json",
+            "Bandeja_ERP/02_Pruebas_Filtros/lote_rechazo_peso_invalido.json"
         };
     }
 

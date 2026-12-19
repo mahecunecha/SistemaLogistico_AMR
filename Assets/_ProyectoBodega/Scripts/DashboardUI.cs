@@ -114,6 +114,17 @@ public class DashboardUI : MonoBehaviour
     public Button btnBuzonSupervisor;
     private readonly StringBuilder sbBuzon = new StringBuilder(2048);
 
+    [Header("Ventana Consulta Inventario Bodega (Solo Lectura M1)")]
+    public GameObject panelInventarioBodega;
+    public ScrollRect scrollInventarioBodega;
+    public RectTransform contentInventarioBodega;
+    public TextMeshProUGUI txtTituloInventarioBodega;
+    public TextMeshProUGUI txtResumenInventarioBodega;
+    public TextMeshProUGUI txtListadoInventarioBodega;
+    public Button btnCerrarInventarioBodega;
+    public Button btnInventarioBodega;
+    private readonly StringBuilder sbInventario = new StringBuilder(4096);
+
     public IReadOnlyList<string> HistorialFeedbackSupervisor => historialFeedbackSupervisor;
 
     public enum TipoAlertaActiva { BateriaCriticaAMR, IncertidumbreDemandaWMS, TurnoFaseCriticaSeguridad }
@@ -280,12 +291,14 @@ public class DashboardUI : MonoBehaviour
         }
 
         LimpiarHistorialBuzonSupervisor();
+        CerrarVentanaInventarioBodega();
         historialEventosTurnoCompleto.Clear();
         ResolverRobotManagerEVE()?.IniciarTurno();
         ConfigurarBarraOperativaInferior();
         ConfigurarBotonIngestaJSON();
         ConfigurarControlesPlantaSCADA();
         ConfigurarVentanaBuzonSupervisor();
+        ConfigurarVentanaInventarioBodega();
         ConfigurarTelemetriaDronSoporte();
         ConfigurarMarcadorNBAHud();
         ActualizarMarcadorNBAHud(true);
@@ -1075,6 +1088,7 @@ public class DashboardUI : MonoBehaviour
         InicializarPanelesColapsables();
         ConfigurarPopUpEjecutivoSLA();
         ConfigurarVentanaBuzonSupervisor();
+        ConfigurarVentanaInventarioBodega();
         ConfigurarSelectorCamarasSCADA();
         ConfigurarBarraOperativaInferior();
         ConfigurarBotonIngestaJSON();
@@ -2036,6 +2050,399 @@ public class DashboardUI : MonoBehaviour
                 btnCerrarBuzonSupervisor.onClick.AddListener(CerrarVentanaBuzonSupervisor);
             }
         }
+    }
+
+    public void AbrirVentanaInventarioBodega()
+    {
+        AsegurarVentanaInventarioBodega();
+        if (panelInventarioBodega == null) return;
+
+        panelInventarioBodega.SetActive(true);
+        panelInventarioBodega.transform.SetAsLastSibling();
+        RefrescarVistaInventarioBodega();
+    }
+
+    public void CerrarVentanaInventarioBodega()
+    {
+        if (panelInventarioBodega != null)
+        {
+            panelInventarioBodega.SetActive(false);
+        }
+    }
+
+    public void RefrescarVistaInventarioBodegaSiAbierta()
+    {
+        if (panelInventarioBodega != null && panelInventarioBodega.activeSelf)
+        {
+            RefrescarVistaInventarioBodega();
+        }
+    }
+
+    public void RefrescarVistaInventarioBodega()
+    {
+        RobotManagerEVE eve = ResolverRobotManagerEVE();
+        int capacidadFisica = eve != null ? eve.CapacidadTotalInventarioSlots : 0;
+        if (txtTituloInventarioBodega != null)
+        {
+            txtTituloInventarioBodega.text = capacidadFisica > 0
+                ? $"INVENTARIO BODEGA ({capacidadFisica} SLOTS | SOLO LECTURA)"
+                : "INVENTARIO BODEGA (SOLO LECTURA)";
+        }
+
+        if (txtResumenInventarioBodega != null)
+        {
+            txtResumenInventarioBodega.text = ConstruirResumenCabeceraInventario(eve);
+        }
+
+        if (txtListadoInventarioBodega != null)
+        {
+            txtListadoInventarioBodega.text = ConstruirTextoConsultaInventario(eve);
+        }
+
+        if (contentInventarioBodega != null)
+        {
+            Canvas.ForceUpdateCanvases();
+            LayoutRebuilder.ForceRebuildLayoutImmediate(contentInventarioBodega);
+            Canvas.ForceUpdateCanvases();
+        }
+    }
+
+    public string ConstruirResumenCabeceraInventario(RobotManagerEVE eve)
+    {
+        if (eve == null)
+        {
+            return "EVE no disponible en escena.";
+        }
+
+        var bal = eve.ObtenerBalanceInventarioTurno();
+        int techoSLATurno = Mathf.FloorToInt(RobotManagerEVE.TasaNominalFisica2AMRs * RelojSimuladorTurno.DuracionOperativaTurnoHoras);
+        eve.PuedeRecibirNuevosPedidos(out int cupoVivo, out _);
+        string estadoBal = bal.BalanceCerradoOk
+            ? "<color=#10B981><b>OK</b></color>"
+            : "<color=#EF4444><b>DESCUADRE</b></color>";
+
+        return
+            $"<b>Capacidad Física:</b> {bal.StockInicial} pal  |  <b>Techo SLA 8h (2 AMRs):</b> {techoSLATurno} pal  |  <b>Cupo vivo:</b> {cupoVivo} pal\n" +
+            $"<b>Balance Cerrado:</b> Rack {bal.EnRack} + Res {bal.Reservado} + Trán {bal.EnTransito} + Ent {bal.Entregado} + Merma {bal.Merma} = {bal.StockInicial} [{estadoBal}]";
+    }
+
+    private struct AcumuladorSkuInventario
+    {
+        public string Sku;
+        public string Nombre;
+        public int Disp;
+        public int Res;
+        public int Tran;
+        public int Ent;
+        public int Merma;
+        public float MinKg;
+        public float MaxKg;
+        public double SumaKg;
+        public int Total;
+    }
+
+    public string ConstruirTextoConsultaInventario(RobotManagerEVE eve)
+    {
+        if (eve == null || !eve.InventarioEstanteriasActivo)
+        {
+            return "<color=#94A3B8>Inventario de estanterías no inicializado (inicie turno o verifique ASRS_Estante_01..08).</color>";
+        }
+
+        sbInventario.Clear();
+        sbInventario.AppendLine("<color=#38BDF8><b>DESGLOSE POR ESTANTERÍA (E1..E8)</b></color>");
+
+        var porSku = new Dictionary<string, AcumuladorSkuInventario>(System.StringComparer.OrdinalIgnoreCase);
+        var porEstante = new Dictionary<string, AcumuladorSkuInventario>(System.StringComparer.OrdinalIgnoreCase);
+
+        foreach (var kvp in eve.InventarioSlotsBodega)
+        {
+            var reg = kvp.Value;
+            if (reg == null) continue;
+
+            string keyEst = string.IsNullOrEmpty(reg.IdEstante) ? "N/A" : reg.IdEstante;
+            if (!porEstante.TryGetValue(keyEst, out var ae))
+            {
+                ae.Sku = keyEst;
+                ae.MinKg = reg.PesoRealKg;
+                ae.MaxKg = reg.PesoRealKg;
+            }
+            AcumularEnContenedor(ref ae, reg);
+            porEstante[keyEst] = ae;
+
+            string keySku = string.IsNullOrEmpty(reg.CodigoSKU) ? "SKU-STD" : reg.CodigoSKU;
+            if (!porSku.TryGetValue(keySku, out var asku))
+            {
+                asku.Sku = keySku;
+                asku.Nombre = string.IsNullOrEmpty(reg.NombreProducto) ? keySku : reg.NombreProducto;
+                asku.MinKg = reg.PesoRealKg;
+                asku.MaxKg = reg.PesoRealKg;
+            }
+            AcumularEnContenedor(ref asku, reg);
+            porSku[keySku] = asku;
+        }
+
+        var ordenEstantes = eve.OrdenEstantesOperativos;
+        for (int i = 0; i < ordenEstantes.Count; i++)
+        {
+            string id = ordenEstantes[i];
+            if (!porEstante.TryGetValue(id, out var ae)) continue;
+            float prom = ae.Total > 0 ? (float)(ae.SumaKg / ae.Total) : 0f;
+            float toneladas = (float)(ae.SumaKg / 1000.0);
+            sbInventario.AppendLine(
+                $"<b>{id}</b> ({ae.Total} pal | {toneladas:F1} t | prom {prom:F0} kg)  —  " +
+                $"<color=#4ADE80>Rack {ae.Disp}</color> | <color=#FACC15>Res {ae.Res}</color> | " +
+                $"<color=#38BDF8>Trán {ae.Tran}</color> | <color=#94A3B8>Ent {ae.Ent}</color> | <color=#F97316>Merma {ae.Merma}</color>");
+        }
+
+        sbInventario.AppendLine();
+        sbInventario.AppendLine("<color=#38BDF8><b>DESGLOSE POR SKU / ESTADO / PESO REAL (kg)</b></color>");
+
+        var clavesSku = new List<string>(porSku.Keys);
+        clavesSku.Sort(System.StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < clavesSku.Count; i++)
+        {
+            var a = porSku[clavesSku[i]];
+            float prom = a.Total > 0 ? (float)(a.SumaKg / a.Total) : 0f;
+            sbInventario.AppendLine(
+                $"<b>{a.Sku}</b> — {a.Nombre} ({a.Total} pal | {a.MinKg:F0}/{prom:F0}/{a.MaxKg:F0} kg | {a.SumaKg / 1000.0:F1} t)\n" +
+                $"   Rack {a.Disp} · Res {a.Res} · Trán {a.Tran} · Ent {a.Ent} · Merma {a.Merma}");
+        }
+
+        return sbInventario.ToString().TrimEnd();
+    }
+
+    private static void AcumularEnContenedor(ref AcumuladorSkuInventario ac, RobotManagerEVE.RegistroSlotInventario reg)
+    {
+        ac.Total++;
+        ac.SumaKg += reg.PesoRealKg;
+        if (ac.Total == 1 || reg.PesoRealKg < ac.MinKg) ac.MinKg = reg.PesoRealKg;
+        if (ac.Total == 1 || reg.PesoRealKg > ac.MaxKg) ac.MaxKg = reg.PesoRealKg;
+
+        switch (reg.Estado)
+        {
+            case RobotManagerEVE.EstadoSlotInventario.Disponible: ac.Disp++; break;
+            case RobotManagerEVE.EstadoSlotInventario.ReservadoEnCola: ac.Res++; break;
+            case RobotManagerEVE.EstadoSlotInventario.EnTransito: ac.Tran++; break;
+            case RobotManagerEVE.EstadoSlotInventario.Entregado: ac.Ent++; break;
+            case RobotManagerEVE.EstadoSlotInventario.Merma: ac.Merma++; break;
+        }
+    }
+
+    public void ConfigurarVentanaInventarioBodega()
+    {
+        if (btnInventarioBodega == null)
+        {
+            Transform tBtn = transform.Find("HUD_Operativo/Panel_Controles_SCADA/Btn_Inventario_Bodega");
+            if (tBtn != null) btnInventarioBodega = tBtn.GetComponent<Button>();
+        }
+        if (btnInventarioBodega != null)
+        {
+            btnInventarioBodega.onClick.RemoveListener(AbrirVentanaInventarioBodega);
+            if (btnInventarioBodega.onClick.GetPersistentEventCount() == 0)
+            {
+                btnInventarioBodega.onClick.AddListener(AbrirVentanaInventarioBodega);
+            }
+        }
+
+        if (panelInventarioBodega == null)
+        {
+            Transform tPanel = transform.Find("HUD_Operativo/Panel_Inventario_Bodega");
+            if (tPanel != null) panelInventarioBodega = tPanel.gameObject;
+        }
+        if (panelInventarioBodega == null) return;
+
+        if (txtTituloInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Header_Inventario_Bodega/Txt_Titulo_Inventario_Bodega");
+            if (t != null) txtTituloInventarioBodega = t.GetComponent<TextMeshProUGUI>();
+        }
+        if (btnCerrarInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Header_Inventario_Bodega/Btn_Cerrar_Inventario_Bodega");
+            if (t != null) btnCerrarInventarioBodega = t.GetComponent<Button>();
+        }
+        if (txtResumenInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Resumen_Inventario_Bodega/Txt_Resumen_Inventario_Bodega");
+            if (t != null) txtResumenInventarioBodega = t.GetComponent<TextMeshProUGUI>();
+        }
+        if (scrollInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Scroll_Inventario_Bodega");
+            if (t != null) scrollInventarioBodega = t.GetComponent<ScrollRect>();
+        }
+        if (contentInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Scroll_Inventario_Bodega/Viewport/Content_Inventario_Bodega");
+            if (t != null) contentInventarioBodega = t.GetComponent<RectTransform>();
+        }
+        if (txtListadoInventarioBodega == null)
+        {
+            Transform t = panelInventarioBodega.transform.Find("Scroll_Inventario_Bodega/Viewport/Content_Inventario_Bodega/Txt_Listado_Inventario_Bodega");
+            if (t != null) txtListadoInventarioBodega = t.GetComponent<TextMeshProUGUI>();
+        }
+
+        if (btnCerrarInventarioBodega != null)
+        {
+            btnCerrarInventarioBodega.onClick.RemoveListener(CerrarVentanaInventarioBodega);
+            if (btnCerrarInventarioBodega.onClick.GetPersistentEventCount() == 0)
+            {
+                btnCerrarInventarioBodega.onClick.AddListener(CerrarVentanaInventarioBodega);
+            }
+        }
+    }
+
+    private void AsegurarVentanaInventarioBodega()
+    {
+        ConfigurarVentanaInventarioBodega();
+        if (panelInventarioBodega != null) return;
+
+        Transform padreHUD = transform.Find("HUD_Operativo");
+        Transform contenedor = padreHUD != null ? padreHUD : transform;
+
+        panelInventarioBodega = new GameObject("Panel_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Outline));
+        panelInventarioBodega.transform.SetParent(contenedor, false);
+        RectTransform rt = panelInventarioBodega.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.sizeDelta = new Vector2(760f, 470f);
+        rt.anchoredPosition = new Vector2(35f, -30f);
+        panelInventarioBodega.GetComponent<Image>().color = new Color(0.055f, 0.082f, 0.133f, 0.97f);
+        Outline outline = panelInventarioBodega.GetComponent<Outline>();
+        outline.effectColor = new Color(0.22f, 0.74f, 0.97f, 0.45f);
+        outline.effectDistance = new Vector2(1.5f, -1.5f);
+
+        GameObject header = new GameObject("Header_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        header.transform.SetParent(panelInventarioBodega.transform, false);
+        RectTransform rtHeader = header.GetComponent<RectTransform>();
+        rtHeader.anchorMin = new Vector2(0f, 1f);
+        rtHeader.anchorMax = new Vector2(1f, 1f);
+        rtHeader.pivot = new Vector2(0.5f, 1f);
+        rtHeader.offsetMin = new Vector2(0f, -48f);
+        rtHeader.offsetMax = Vector2.zero;
+        header.GetComponent<Image>().color = new Color(0.09f, 0.13f, 0.20f, 1f);
+
+        GameObject goTitulo = new GameObject("Txt_Titulo_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        goTitulo.transform.SetParent(header.transform, false);
+        RectTransform rtTit = goTitulo.GetComponent<RectTransform>();
+        rtTit.anchorMin = Vector2.zero;
+        rtTit.anchorMax = Vector2.one;
+        rtTit.offsetMin = new Vector2(18f, 4f);
+        rtTit.offsetMax = new Vector2(-120f, -4f);
+        txtTituloInventarioBodega = goTitulo.GetComponent<TextMeshProUGUI>();
+        txtTituloInventarioBodega.fontSize = 15.5f;
+        txtTituloInventarioBodega.fontStyle = FontStyles.Bold;
+        txtTituloInventarioBodega.alignment = TextAlignmentOptions.MidlineLeft;
+        txtTituloInventarioBodega.color = Color.white;
+        txtTituloInventarioBodega.raycastTarget = false;
+
+        GameObject goCerrar = new GameObject("Btn_Cerrar_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+        goCerrar.transform.SetParent(header.transform, false);
+        RectTransform rtCerrar = goCerrar.GetComponent<RectTransform>();
+        rtCerrar.anchorMin = new Vector2(1f, 0.5f);
+        rtCerrar.anchorMax = new Vector2(1f, 0.5f);
+        rtCerrar.pivot = new Vector2(1f, 0.5f);
+        rtCerrar.sizeDelta = new Vector2(94f, 30f);
+        rtCerrar.anchoredPosition = new Vector2(-12f, 0f);
+        goCerrar.GetComponent<Image>().color = new Color(0.76f, 0.17f, 0.19f, 0.95f);
+        btnCerrarInventarioBodega = goCerrar.GetComponent<Button>();
+
+        GameObject goCerrarTxt = new GameObject("Text (TMP)", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        goCerrarTxt.transform.SetParent(goCerrar.transform, false);
+        RectTransform rtCerrarTxt = goCerrarTxt.GetComponent<RectTransform>();
+        rtCerrarTxt.anchorMin = Vector2.zero;
+        rtCerrarTxt.anchorMax = Vector2.one;
+        rtCerrarTxt.sizeDelta = Vector2.zero;
+        TextMeshProUGUI tmpCerrar = goCerrarTxt.GetComponent<TextMeshProUGUI>();
+        tmpCerrar.text = "[Cerrar]";
+        tmpCerrar.fontSize = 13f;
+        tmpCerrar.fontStyle = FontStyles.Bold;
+        tmpCerrar.alignment = TextAlignmentOptions.Center;
+        tmpCerrar.color = Color.white;
+        tmpCerrar.raycastTarget = false;
+
+        GameObject goResumen = new GameObject("Resumen_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        goResumen.transform.SetParent(panelInventarioBodega.transform, false);
+        RectTransform rtRes = goResumen.GetComponent<RectTransform>();
+        rtRes.anchorMin = new Vector2(0f, 1f);
+        rtRes.anchorMax = new Vector2(1f, 1f);
+        rtRes.pivot = new Vector2(0.5f, 1f);
+        rtRes.offsetMin = new Vector2(14f, -104f);
+        rtRes.offsetMax = new Vector2(-14f, -54f);
+        goResumen.GetComponent<Image>().color = new Color(0.08f, 0.12f, 0.19f, 0.92f);
+
+        GameObject goResumenTxt = new GameObject("Txt_Resumen_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        goResumenTxt.transform.SetParent(goResumen.transform, false);
+        RectTransform rtResTxt = goResumenTxt.GetComponent<RectTransform>();
+        rtResTxt.anchorMin = Vector2.zero;
+        rtResTxt.anchorMax = Vector2.one;
+        rtResTxt.offsetMin = new Vector2(12f, 4f);
+        rtResTxt.offsetMax = new Vector2(-12f, -4f);
+        txtResumenInventarioBodega = goResumenTxt.GetComponent<TextMeshProUGUI>();
+        txtResumenInventarioBodega.fontSize = 12.5f;
+        txtResumenInventarioBodega.richText = true;
+        txtResumenInventarioBodega.alignment = TextAlignmentOptions.MidlineLeft;
+        txtResumenInventarioBodega.color = new Color(0.92f, 0.96f, 1f, 1f);
+        txtResumenInventarioBodega.raycastTarget = false;
+
+        GameObject goScroll = new GameObject("Scroll_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(ScrollRect));
+        goScroll.transform.SetParent(panelInventarioBodega.transform, false);
+        RectTransform rtScroll = goScroll.GetComponent<RectTransform>();
+        rtScroll.anchorMin = Vector2.zero;
+        rtScroll.anchorMax = Vector2.one;
+        rtScroll.offsetMin = new Vector2(14f, 14f);
+        rtScroll.offsetMax = new Vector2(-14f, -112f);
+        goScroll.GetComponent<Image>().color = new Color(0.035f, 0.055f, 0.09f, 0.88f);
+        scrollInventarioBodega = goScroll.GetComponent<ScrollRect>();
+        scrollInventarioBodega.horizontal = false;
+        scrollInventarioBodega.vertical = true;
+        scrollInventarioBodega.movementType = ScrollRect.MovementType.Clamped;
+        scrollInventarioBodega.scrollSensitivity = 28f;
+
+        GameObject goViewport = new GameObject("Viewport", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(RectMask2D));
+        goViewport.transform.SetParent(goScroll.transform, false);
+        RectTransform rtViewport = goViewport.GetComponent<RectTransform>();
+        rtViewport.anchorMin = Vector2.zero;
+        rtViewport.anchorMax = Vector2.one;
+        rtViewport.offsetMin = Vector2.zero;
+        rtViewport.offsetMax = new Vector2(-14f, 0f);
+        goViewport.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.004f);
+
+        GameObject goContent = new GameObject("Content_Inventario_Bodega", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        goContent.transform.SetParent(goViewport.transform, false);
+        contentInventarioBodega = goContent.GetComponent<RectTransform>();
+        contentInventarioBodega.anchorMin = new Vector2(0f, 1f);
+        contentInventarioBodega.anchorMax = new Vector2(1f, 1f);
+        contentInventarioBodega.pivot = new Vector2(0.5f, 1f);
+        contentInventarioBodega.anchoredPosition = Vector2.zero;
+        contentInventarioBodega.sizeDelta = Vector2.zero;
+        VerticalLayoutGroup vlg = goContent.GetComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(14, 14, 12, 12);
+        vlg.spacing = 6f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+        ContentSizeFitter csf = goContent.GetComponent<ContentSizeFitter>();
+        csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        GameObject goListado = new GameObject("Txt_Listado_Inventario_Bodega", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        goListado.transform.SetParent(goContent.transform, false);
+        txtListadoInventarioBodega = goListado.GetComponent<TextMeshProUGUI>();
+        txtListadoInventarioBodega.fontSize = 12.5f;
+        txtListadoInventarioBodega.enableWordWrapping = true;
+        txtListadoInventarioBodega.overflowMode = TextOverflowModes.Overflow;
+        txtListadoInventarioBodega.alignment = TextAlignmentOptions.TopLeft;
+        txtListadoInventarioBodega.richText = true;
+        txtListadoInventarioBodega.color = new Color(0.90f, 0.94f, 0.98f, 1f);
+        txtListadoInventarioBodega.raycastTarget = false;
+
+        scrollInventarioBodega.viewport = rtViewport;
+        scrollInventarioBodega.content = contentInventarioBodega;
+        panelInventarioBodega.SetActive(false);
+        ConfigurarVentanaInventarioBodega();
     }
 
     private void AsegurarVentanaBuzonSupervisor()
@@ -3194,6 +3601,7 @@ public class DashboardUI : MonoBehaviour
         CerrarPopUpEjecutivoSLA();
         MostrarEmergencia(false);
         LimpiarHistorialBuzonSupervisor();
+        CerrarVentanaInventarioBodega();
         historialEventosTurnoCompleto.Clear();
 
         if (panelPopupCapacidad != null)
