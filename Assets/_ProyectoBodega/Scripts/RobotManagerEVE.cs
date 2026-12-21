@@ -1,13 +1,14 @@
 using System;
-using UnityEngine;
-using System.IO;
-using System.Text;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+
+using System.Text;
 using System.Threading.Tasks;
-using UnityEngine.AI;
 using Unity.Cinemachine;
+using UnityEngine;
+using UnityEngine.AI;
 using Debug = UnityEngine.Debug;
 
 public class RobotManagerEVE : MonoBehaviour
@@ -48,7 +49,7 @@ public class RobotManagerEVE : MonoBehaviour
     public int IndiceWaypointActual => indiceWaypointActual;
     private float parametroRielActual = 0f;
     private bool parametroRielInicializado = false;
-    private float tiempoUltimaEvaluacionFlujo = -999f;
+    private double tiempoUltimaEvaluacionFlujo = -999.0;
     private bool tieneObjetivoFlujoActivo = false;
     private Vector3 puntoInteresFlujoCache = new Vector3(-26.5f, 1.5f, -18.0f);
     private float parametroRielObjetivoCache = 0f;
@@ -243,7 +244,7 @@ public class RobotManagerEVE : MonoBehaviour
     private readonly List<Pedido> colaPrioritariaReasignacion = new List<Pedido>();
     private readonly Queue<RobotAMR.PalletEnPasillo> colaPalletsEnPasillo = new Queue<RobotAMR.PalletEnPasillo>();
     private int indiceFilaManifiestoGlobal = 0;
-    private float tiempoProximoDespachoPermitido = 0f;
+    private double tiempoProximoDespachoPermitido = 0.0;
     private Coroutine rutinaHeadwayDespacho;
     private const float HeadwaySalidaSalaCargaSegundos = 5.0f;
 
@@ -347,10 +348,10 @@ public class RobotManagerEVE : MonoBehaviour
     public const float VentanaPersistenciaAlertaEficienciaSeg = 6.0f;
     public const float VentanaHisteresisEscalamientoSeg = 4.0f;
     public const float VentanaHisteresisRepliegueSeg = 8.0f;
-    public const float TasaNominalPalletHora1AMR = 18.0f;
-    public const float TasaNominalFisica1AMR = 16.2f;
-    public const float TasaNominalFisica2AMRs = TasaNominalFisica1AMR * 2.0f;
-    public const float TiempoCicloFisicoNominalSeg = 3600.0f / TasaNominalFisica1AMR;
+    public const float TasaNominalPalletHora1AMR = ModeloCicloETA.TasaNominalFisica1AMR;
+    public const float TasaNominalFisica1AMR = ModeloCicloETA.TasaNominalFisica1AMR;
+    public const float TasaNominalFisica2AMRs = ModeloCicloETA.TasaNominalFisica2AMRs;
+    public const float TiempoCicloFisicoNominalSeg = ModeloCicloETA.TiempoCicloFisicoNominalSeg;
     public const float PesoPrioriBayesianoCiclos = 3.0f;
     public const float VentanaAutonomaBuffer1AMRHoras = 2.0f;
     public const float VentanaAutonomaBuffer2AMRsHoras = 3.5f;
@@ -369,8 +370,10 @@ public class RobotManagerEVE : MonoBehaviour
     public string ResumenPredictibilidadSLACorto { get; private set; } = "STANDBY • 0 PAL";
     public bool AlertaEficienciaDualActiva { get; private set; } = false;
     public string UltimoDiagnosticoEficienciaDual { get; private set; } = string.Empty;
+    public bool ModoEmergenciaAMR03Activo { get; private set; } = false;
+    public string MotivoEmergenciaAMR03 { get; private set; } = string.Empty;
     private bool alertaEficienciaDualReportadaEnEpisodio = false;
-    private float tiempoProximaEvaluacionEficiencia = 0f;
+    private double tiempoProximaEvaluacionEficiencia = 0.0;
     private float ewmaEficienciaAMR01 = 100.0f;
     private float ewmaEficienciaAMR02 = 100.0f;
     private float ewmaEficienciaAMR03 = 100.0f;
@@ -383,7 +386,7 @@ public class RobotManagerEVE : MonoBehaviour
     private float tiempoBajoUmbralEficienciaDual = 0f;
     private float tiempoCumplidoEscalamiento = 0f;
     private float tiempoCumplidoRepliegue = 0f;
-    private float ultimoTimestampEvaluacionEficiencia = -1f;
+    private double ultimoTimestampEvaluacionEficiencia = -1.0;
 
     // Productividad y Trazabilidad de Corrida (para informe normalizado CSV/JSON)
     public string RunIdActual { get; private set; } = string.Empty;
@@ -422,6 +425,111 @@ public class RobotManagerEVE : MonoBehaviour
         if (amr == robotAMR_02) return EficienciaUnitariaAMR02;
         if (amr == robotAMR_03) return EficienciaUnitariaAMR03;
         return EficienciaOperativaFlotaActiva;
+    }
+
+    private static bool EsTitularEnContingencia(RobotAMR titular)
+    {
+        if (titular == null || !titular.gameObject.activeInHierarchy) return false;
+        return !titular.EsRecuperableEnTurno ||
+               titular.estadoActual == RobotAMR.EstadoRobot.Apagado ||
+               titular.estadoActual == RobotAMR.EstadoRobot.Recargando ||
+               titular.retornoACargaPostEntrega6 ||
+               titular.relevoDiferidoPostEntrega ||
+               titular.enPausaPreventivaBateria20;
+    }
+
+    public bool TieneContingenciaTitularActiva()
+    {
+        return EsTitularEnContingencia(robotAMR_01) || EsTitularEnContingencia(robotAMR_02);
+    }
+
+    public bool PuedeOperarAMR03EnPista()
+    {
+        return robotAMR_03 != null &&
+               robotAMR_03.gameObject.activeInHierarchy &&
+               ModoEmergenciaAMR03Activo &&
+               robotAMR_03.EsRecuperableEnTurno &&
+               robotAMR_03.estadoActual != RobotAMR.EstadoRobot.Apagado;
+    }
+
+    public bool AutorizarDespliegueEmergenciaAMR03(string motivo)
+    {
+        if (robotAMR_03 == null || !robotAMR_03.gameObject.activeInHierarchy ||
+            !robotAMR_03.EsRecuperableEnTurno || robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Apagado ||
+            operacionDetenidaPorSeguridad || turnoEnFaseCritica)
+        {
+            return false;
+        }
+
+        bool estabaActivo = ModoEmergenciaAMR03Activo;
+        ModoEmergenciaAMR03Activo = true;
+        MotivoEmergenciaAMR03 = string.IsNullOrWhiteSpace(motivo)
+            ? "Contingencia activa en unidad titular"
+            : motivo.Trim();
+
+        if (robotAMR_03.EnReservaBanca || robotAMR_03.RetiroABancaPendientePostEntrega || robotAMR_03.RetornandoABanca)
+        {
+            robotAMR_03.ReactivarDesdeBancaReserva();
+        }
+
+        RefrescarEstadoFlotaEnDashboard();
+        if (!estabaActivo)
+        {
+            string msg = $"<color=#FACC15>[EMERGENCIA AMR-03 AUTORIZADA]:</color> {MotivoEmergenciaAMR03}. Unidad de reserva liberada para relevo.";
+            DashboardUI.Instance?.RegistrarLog(msg);
+            Debug.Log(msg);
+        }
+        return true;
+    }
+
+    public void RevocarEmergenciaYReplegarAMR03(string motivo)
+    {
+        bool estabaActivo = ModoEmergenciaAMR03Activo;
+        ModoEmergenciaAMR03Activo = false;
+        MotivoEmergenciaAMR03 = string.Empty;
+
+        if (robotAMR_03 != null && robotAMR_03.gameObject.activeInHierarchy)
+        {
+            Vector3 posPad03 = ObtenerPosicionPadPorUnidad(robotAMR_03);
+            if (robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Inactivo)
+            {
+                robotAMR_03.EnviarABancaReserva(posPad03);
+            }
+            else
+            {
+                robotAMR_03.ProgramarRetiroABancaPostEntrega(posPad03);
+            }
+        }
+
+        RefrescarEstadoFlotaEnDashboard();
+        if (estabaActivo)
+        {
+            string detalle = string.IsNullOrWhiteSpace(motivo) ? "Sin contingencia titular activa" : motivo.Trim();
+            string msg = $"<color=#38BDF8>[EMERGENCIA AMR-03 REVOCADA]:</color> {detalle}. Retornando a reserva exclusiva en Pad_Inductivo_03.";
+            DashboardUI.Instance?.RegistrarLog(msg);
+            Debug.Log(msg);
+        }
+    }
+
+    private void BloquearAMR03EnReservaExclusiva()
+    {
+        ModoEmergenciaAMR03Activo = false;
+        MotivoEmergenciaAMR03 = string.Empty;
+        if (robotAMR_03 != null && robotAMR_03.gameObject.activeInHierarchy)
+        {
+            robotAMR_03.EnviarABancaReserva(ObtenerPosicionPadPorUnidad(robotAMR_03));
+        }
+    }
+
+    private static bool EsTitularLibreYSanoParaRelevo(RobotAMR candidato, RobotAMR robotSaliente)
+    {
+        return candidato != null &&
+               candidato != robotSaliente &&
+               candidato.gameObject.activeInHierarchy &&
+               candidato.EsRecuperableEnTurno &&
+               candidato.estadoActual == RobotAMR.EstadoRobot.Inactivo &&
+               !candidato.RetiroABancaPendientePostEntrega &&
+               candidato.bateriaActual >= RobotAMR.UmbralSeguridadLiFePO4;
     }
 
     private void RegistrarRegistroLoteTurno(string idLote, int solicitados, int admitidos, float pesoPromedioKg, string decision, string motivo)
@@ -605,9 +713,9 @@ public class RobotManagerEVE : MonoBehaviour
 
         MoverPorWaypoints();
 
-        if (Time.time >= tiempoProximaEvaluacionEficiencia)
+        if (RelojSimuladorTurno.SegundosTranscurridos >= tiempoProximaEvaluacionEficiencia)
         {
-            tiempoProximaEvaluacionEficiencia = Time.time + 1.0f;
+            tiempoProximaEvaluacionEficiencia = RelojSimuladorTurno.SegundosTranscurridos + 1.0;
             EvaluarEficienciaOperativaYEscalamiento(null, true, usarSuavizadoEWMA: true);
             EvaluarRiesgoCumplimientoColaEnTurno();
 
@@ -682,6 +790,8 @@ public class RobotManagerEVE : MonoBehaviour
         operacionDetenidaPorSeguridad = false;
         admisionNuevosPedidosBloqueada = false;
         turnoCerrado = false;
+        ModoEmergenciaAMR03Activo = false;
+        MotivoEmergenciaAMR03 = string.Empty;
         motivoFaseCritica = string.Empty;
         motivoBloqueoAdmision = string.Empty;
         motivoCierreTurno = string.Empty;
@@ -706,8 +816,8 @@ public class RobotManagerEVE : MonoBehaviour
         tiempoBajoUmbralEficienciaDual = 0f;
         tiempoCumplidoEscalamiento = 0f;
         tiempoCumplidoRepliegue = 0f;
-        tiempoProximaEvaluacionEficiencia = 0f;
-        ultimoTimestampEvaluacionEficiencia = -1f;
+        tiempoProximaEvaluacionEficiencia = 0.0;
+        ultimoTimestampEvaluacionEficiencia = -1.0;
         alertaRiesgoSLAColaReportada = false;
         AlertaEficienciaDualActiva = false;
         alertaEficienciaDualReportadaEnEpisodio = false;
@@ -748,7 +858,8 @@ public class RobotManagerEVE : MonoBehaviour
         robotAMR_02?.MetricasTurno.Reiniciar(robotAMR_02.bateriaActual);
         robotAMR_03?.MetricasTurno.Reiniciar(robotAMR_03.bateriaActual);
         relevo24_7Activo = false;
-        tiempoProximoDespachoPermitido = 0f;
+        BloquearAMR03EnReservaExclusiva();
+        tiempoProximoDespachoPermitido = 0.0;
         if (rutinaHeadwayDespacho != null)
         {
             StopCoroutine(rutinaHeadwayDespacho);
@@ -777,6 +888,7 @@ public class RobotManagerEVE : MonoBehaviour
         FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.LimpiarTablaStandby();
         DashboardUI.Instance?.ConfigurarReservaAMR02(false);
         DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(false);
+        RefrescarEstadoFlotaEnDashboard();
 
         DashboardUI.Instance?.MostrarPopUpEjecutivoSLA(
             "<color=#38BDF8>TURNO INICIADO EN STANDBY</color>",
@@ -1366,9 +1478,16 @@ public class RobotManagerEVE : MonoBehaviour
 
         FindFirstObjectByType<GeneradorTablaManifiesto>(FindObjectsInactive.Include)?.ActualizarResumenColaEnVivo(palletsEnColaWMS);
 
+        RobotAMR preferidoDespacho = robotEntregador;
+        if (robotEntregador == robotAMR_03 && (!ModoEmergenciaAMR03Activo || !TieneContingenciaTitularActiva()))
+        {
+            RevocarEmergenciaYReplegarAMR03("Entrega completada por AMR-03 sin contingencia titular activa");
+            preferidoDespacho = null;
+        }
+
         if (palletsEnColaWMS > 0)
         {
-            DespacharColaDisponible(robotEntregador);
+            DespacharColaDisponible(preferidoDespacho);
         }
         else if (ContarMisionesEnVuelo() == 0)
         {
@@ -1406,6 +1525,10 @@ public class RobotManagerEVE : MonoBehaviour
         tiempoCumplidoEscalamiento = 0f;
         tiempoCumplidoRepliegue = 0f;
         alertaRiesgoSLAColaReportada = false;
+        if (ModoEmergenciaAMR03Activo && !TieneContingenciaTitularActiva())
+        {
+            RevocarEmergenciaYReplegarAMR03("Cola WMS completada sin contingencia titular activa");
+        }
         RefrescarEstadoFlotaEnDashboard();
         string msgColaFin = admisionNuevosPedidosBloqueada
             ? "<color=#F59E0B>[WMS CONTINUIDAD]:</color> Cola asignada completada. Admisión de pedidos nuevos bloqueada; turno permanece abierto hasta cierre formal."
@@ -1590,7 +1713,9 @@ public class RobotManagerEVE : MonoBehaviour
         indicePedidoActual = 0;
         indiceFilaManifiestoGlobal = 0;
         relevo24_7Activo = false;
-        tiempoProximoDespachoPermitido = 0f;
+        ModoEmergenciaAMR03Activo = false;
+        MotivoEmergenciaAMR03 = string.Empty;
+        tiempoProximoDespachoPermitido = 0.0;
         ReiniciarContadoresIncidentesTurno();
         RelojSimuladorTurno.ReiniciarRelojTurno(0.0f);
         StockInicialTurno = CapacidadTotalInventarioSlots > 0 ? CapacidadTotalInventarioSlots : StockDisponibleTotal;
@@ -1622,7 +1747,9 @@ public class RobotManagerEVE : MonoBehaviour
         indicePedidoActual = 0;
         indiceFilaManifiestoGlobal = 0;
         relevo24_7Activo = false;
-        tiempoProximoDespachoPermitido = 0f;
+        ModoEmergenciaAMR03Activo = false;
+        MotivoEmergenciaAMR03 = string.Empty;
+        tiempoProximoDespachoPermitido = 0.0;
         amrEnAlertaBateria20 = null;
         robotEjecutor = robotAMR_01;
         ReiniciarContadoresIncidentesTurno();
@@ -1757,7 +1884,7 @@ public class RobotManagerEVE : MonoBehaviour
             if (objetivo == null) break;
 
             bool enSalaCarga = objetivo.transform.position.z < RobotAMR.ZUmbralPortico;
-            if (enSalaCarga && Time.time < tiempoProximoDespachoPermitido)
+            if (enSalaCarga && RelojSimuladorTurno.SegundosTranscurridos < tiempoProximoDespachoPermitido)
             {
                 if (rutinaHeadwayDespacho == null)
                 {
@@ -1775,7 +1902,8 @@ public class RobotManagerEVE : MonoBehaviour
 
     private IEnumerator EsperarHeadwayYDespachar()
     {
-        while (Time.time < tiempoProximoDespachoPermitido)
+        while (turnoIniciado && !turnoCerrado && !SimulacionPausada &&
+               RelojSimuladorTurno.SegundosTranscurridos < tiempoProximoDespachoPermitido)
         {
             yield return null;
         }
@@ -1786,10 +1914,11 @@ public class RobotManagerEVE : MonoBehaviour
         }
     }
 
-    private static bool EstaDisponibleParaDespacho(RobotAMR robot)
+    private bool EstaDisponibleParaDespacho(RobotAMR robot)
     {
-        return robot != null &&
-               robot.gameObject.activeInHierarchy &&
+        if (robot == null) return false;
+        if (robot == robotAMR_03 && !PuedeOperarAMR03EnPista()) return false;
+        return robot.gameObject.activeInHierarchy &&
                robot.EsRecuperableEnTurno &&
                robot.estadoActual == RobotAMR.EstadoRobot.Inactivo &&
                !robot.EnReservaBanca &&
@@ -1804,6 +1933,7 @@ public class RobotManagerEVE : MonoBehaviour
         {
             RobotAMR r = candidatos[i];
             if (r == null || !r.gameObject.activeInHierarchy || !r.EsRecuperableEnTurno) continue;
+            if (r == robotAMR_03 && !PuedeOperarAMR03EnPista()) continue;
             if (r.EnReservaBanca && !r.RetiroABancaPendientePostEntrega && r.estadoActual == RobotAMR.EstadoRobot.Inactivo)
             {
                 r.ReactivarDesdeBancaReserva();
@@ -1849,9 +1979,15 @@ public class RobotManagerEVE : MonoBehaviour
 
     private RobotAMR SeleccionarSiguienteRobotLibre(RobotAMR preferido)
     {
+        if (preferido == robotAMR_03 && !PuedeOperarAMR03EnPista())
+        {
+            preferido = null;
+        }
+
         if (EstaDisponibleParaDespacho(preferido))
         {
             if (flotaEscaladaDual) return preferido;
+            if (preferido == robotAMR_03 && PuedeOperarAMR03EnPista()) return preferido;
             if (relevo24_7Activo && preferido == robotAMR_02) return preferido;
             if (!relevo24_7Activo && preferido == robotAMR_01) return preferido;
         }
@@ -1860,7 +1996,7 @@ public class RobotManagerEVE : MonoBehaviour
         {
             if (EstaDisponibleParaDespacho(robotAMR_01)) return robotAMR_01;
             if (EstaDisponibleParaDespacho(robotAMR_02)) return robotAMR_02;
-            if (EstaDisponibleParaDespacho(robotAMR_03))
+            if (PuedeOperarAMR03EnPista() && EstaDisponibleParaDespacho(robotAMR_03))
             {
                 RefrescarEstadoFlotaEnDashboard();
                 return robotAMR_03;
@@ -1880,15 +2016,15 @@ public class RobotManagerEVE : MonoBehaviour
             return ejecutorActual;
         }
 
-        // Selección simétrica cuando la unidad titular está cargando/fuera o en relevo:
-        // cualquier unidad recuperable libre en piso puede tomar el pedido sin bloqueo por ID.
+        // Selección simétrica entre titulares cuando la unidad principal está cargando/fuera o en relevo;
+        // AMR-03 solo entra si el modo emergencia fue autorizado explícitamente.
         if (EstaDisponibleParaDespacho(robotAMR_02)) return robotAMR_02;
-        if (EstaDisponibleParaDespacho(robotAMR_03))
+        if (EstaDisponibleParaDespacho(robotAMR_01)) return robotAMR_01;
+        if (PuedeOperarAMR03EnPista() && EstaDisponibleParaDespacho(robotAMR_03))
         {
             RefrescarEstadoFlotaEnDashboard();
             return robotAMR_03;
         }
-        if (EstaDisponibleParaDespacho(robotAMR_01)) return robotAMR_01;
 
         RobotAMR desdeBancaSingle = ActivarUnidadDisponibleDesdeBanca(preferido);
         if (desdeBancaSingle != null) return desdeBancaSingle;
@@ -1967,6 +2103,7 @@ public class RobotManagerEVE : MonoBehaviour
     {
         if (turnoCerrado || operacionDetenidaPorSeguridad || turnoEnFaseCritica) return false;
         if (robot == null || !robot.EsRecuperableEnTurno || robot.estadoActual != RobotAMR.EstadoRobot.Inactivo) return false;
+        if (robot == robotAMR_03 && !PuedeOperarAMR03EnPista()) return false;
 
         if (colaPalletsEnPasillo.Count > 0)
         {
@@ -2040,10 +2177,11 @@ public class RobotManagerEVE : MonoBehaviour
         if (turnoCerrado || operacionDetenidaPorSeguridad || turnoEnFaseCritica) return false;
         if (robot == null || paquete == null || paquete.pedido == null) return false;
         if (!robot.EsRecuperableEnTurno || robot.estadoActual != RobotAMR.EstadoRobot.Inactivo) return false;
+        if (robot == robotAMR_03 && !PuedeOperarAMR03EnPista()) return false;
 
         if (robot.transform.position.z < RobotAMR.ZUmbralPortico)
         {
-            tiempoProximoDespachoPermitido = Time.time + HeadwaySalidaSalaCargaSegundos;
+            tiempoProximoDespachoPermitido = RelojSimuladorTurno.SegundosTranscurridos + HeadwaySalidaSalaCargaSegundos;
         }
 
         if (robot == robotAMR_03)
@@ -2076,10 +2214,11 @@ public class RobotManagerEVE : MonoBehaviour
         if (turnoCerrado || operacionDetenidaPorSeguridad || turnoEnFaseCritica) return false;
         if (robot == null || pedido == null || !robot.EsRecuperableEnTurno) return false;
         if (robot.estadoActual != RobotAMR.EstadoRobot.Inactivo) return false;
+        if (robot == robotAMR_03 && !PuedeOperarAMR03EnPista()) return false;
 
         if (robot.transform.position.z < RobotAMR.ZUmbralPortico)
         {
-            tiempoProximoDespachoPermitido = Time.time + HeadwaySalidaSalaCargaSegundos;
+            tiempoProximoDespachoPermitido = RelojSimuladorTurno.SegundosTranscurridos + HeadwaySalidaSalaCargaSegundos;
         }
 
         if (robot == robotAMR_03)
@@ -2266,18 +2405,25 @@ public class RobotManagerEVE : MonoBehaviour
                             : (robotAMR_01 != null ? robotAMR_01 : robotEjecutor)))));
 
         RobotAMR robotRelevo = null;
-        if (robotAMR_02 != null && robotAMR_02 != robotSaliente && robotAMR_02.EsRecuperableEnTurno && robotAMR_02.estadoActual == RobotAMR.EstadoRobot.Inactivo)
+        if (EsTitularLibreYSanoParaRelevo(robotAMR_02, robotSaliente))
         {
+            if (robotAMR_02.EnReservaBanca) robotAMR_02.ReactivarDesdeBancaReserva();
             robotRelevo = robotAMR_02;
         }
-        else if (robotAMR_03 != null && robotAMR_03 != robotSaliente && robotAMR_03.EsRecuperableEnTurno && robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Inactivo)
+        else if (EsTitularLibreYSanoParaRelevo(robotAMR_01, robotSaliente))
+        {
+            if (robotAMR_01.EnReservaBanca) robotAMR_01.ReactivarDesdeBancaReserva();
+            robotRelevo = robotAMR_01;
+        }
+        else if ((robotSaliente == robotAMR_01 || robotSaliente == robotAMR_02) &&
+                 robotAMR_03 != null && robotAMR_03 != robotSaliente &&
+                 robotAMR_03.gameObject.activeInHierarchy &&
+                 robotAMR_03.EsRecuperableEnTurno &&
+                 robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Inactivo &&
+                 AutorizarDespliegueEmergenciaAMR03($"Relevo 24/7 (<20% SoC) de {robotSaliente.idRobot} sin otro titular libre y sano"))
         {
             robotRelevo = robotAMR_03;
-            DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(true);
-        }
-        else if (robotAMR_01 != null && robotAMR_01 != robotSaliente && robotAMR_01.EsRecuperableEnTurno && robotAMR_01.estadoActual == RobotAMR.EstadoRobot.Inactivo)
-        {
-            robotRelevo = robotAMR_01;
+            DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(true, "<color=#FACC15>EN RELEVO ACTIVO</color>");
         }
 
         bool tieneCarga = robotSaliente != null && (robotSaliente.TieneCargaFisica || robotSaliente.estadoPreInterrupcionBateria == RobotAMR.EstadoRobot.Transportando);
@@ -2413,6 +2559,10 @@ public class RobotManagerEVE : MonoBehaviour
             DashboardUI.Instance?.RegistrarLog($"<color=#F59E0B><b>[ESCALÓN 6% BMS - {objetivo.idRobot}]:</b></color> {diagnostico}");
             DashboardUI.Instance?.MostrarPopUpEjecutivoSLA($"<color=#F59E0B>ESCALÓN 6% ({objetivo.idRobot})</color>", diagnostico, 4.0f);
             DashboardUI.Instance?.DestellarAlertaUnidad(objetivo.idRobot, false);
+            if ((objetivo == robotAMR_01 || objetivo == robotAMR_02) && !operacionDetenidaPorSeguridad && !turnoEnFaseCritica)
+            {
+                AutorizarDespliegueEmergenciaAMR03($"Retiro forzado Escalón 6% de {objetivo.idRobot}");
+            }
             if (!objetivo.TieneCargaFisica && !operacionDetenidaPorSeguridad && !turnoEnFaseCritica && palletsEnColaWMS > 0)
             {
                 DespacharColaDisponible();
@@ -2503,6 +2653,10 @@ public class RobotManagerEVE : MonoBehaviour
 
         bool bloqueoPrevioHW = admisionNuevosPedidosBloqueada;
         bool paradaActivada = RegistrarIncidenteYEvaluarReincidencia(objetivo, RobotAMR.TipoFallaAMR.FallaHardwareIrrecuperable);
+        if (!paradaActivada && !operacionDetenidaPorSeguridad && (objetivo == robotAMR_01 || objetivo == robotAMR_02))
+        {
+            AutorizarDespliegueEmergenciaAMR03($"Falla hardware irrecuperable en {objetivo.idRobot}");
+        }
         RobotAMR relevo = (!paradaActivada && !operacionDetenidaPorSeguridad) ? SeleccionarRelevoParaIncidente(objetivo) : null;
         if (bloqueoPrevioHW && !paradaActivada)
         {
@@ -2565,6 +2719,10 @@ public class RobotManagerEVE : MonoBehaviour
         else if (palletsEnColaWMS == 0 && ContarMisionesEnVuelo() == 0)
         {
             flotaEscaladaDual = false;
+            if (ModoEmergenciaAMR03Activo && !TieneContingenciaTitularActiva())
+            {
+                RevocarEmergenciaYReplegarAMR03("Cola WMS completada sin contingencia titular activa");
+            }
             DashboardUI.Instance?.ConfigurarReservaAMR02(false);
             DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(false);
             DashboardUI.Instance?.RegistrarLog("<color=green>[WMS]:</color> Cola WMS completada. Unidades en espera de nuevas órdenes ERP.");
@@ -2602,9 +2760,8 @@ public class RobotManagerEVE : MonoBehaviour
 
     private RobotAMR SeleccionarRelevoParaIncidente(RobotAMR objetivo)
     {
-        if (robotAMR_03 != null && robotAMR_03 != objetivo && robotAMR_03.EsRecuperableEnTurno && robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Inactivo)
+        if (PuedeOperarAMR03EnPista() && robotAMR_03 != objetivo && robotAMR_03.estadoActual == RobotAMR.EstadoRobot.Inactivo)
         {
-            if (robotAMR_03.EnReservaBanca) robotAMR_03.ReactivarDesdeBancaReserva();
             DashboardUI.Instance?.ConfigurarEstadoSoporteAMR03(true, "<color=#FACC15>EN RELEVO ACTIVO</color>");
             return robotAMR_03;
         }
@@ -2636,14 +2793,18 @@ public class RobotManagerEVE : MonoBehaviour
 
         bool bench01 = robotAMR_01 != null && robotAMR_01.EnReservaBanca;
         bool bench02 = robotAMR_02 != null && (robotAMR_02.EnReservaBanca || (!flotaEscaladaDual && !relevo24_7Activo && tieneSoporteDedicado));
-        bool bench03 = robotAMR_03 != null && robotAMR_03.EnReservaBanca;
+        bool bench03 = robotAMR_03 != null && (robotAMR_03.EnReservaBanca || !PuedeOperarAMR03EnPista());
 
         DashboardUI.Instance.ConfigurarEstadoBancaUnidad("AMR-01", bench01);
         DashboardUI.Instance.ConfigurarEstadoBancaUnidad("AMR-02", bench02);
         DashboardUI.Instance.ConfigurarEstadoBancaUnidad("AMR-03", bench03);
 
         DashboardUI.Instance.ConfigurarReservaAMR02(bench02);
-        if (flotaEscaladaDual)
+        if (PuedeOperarAMR03EnPista())
+        {
+            DashboardUI.Instance.ConfigurarEstadoSoporteAMR03(true, "<color=#FACC15>EN RELEVO ACTIVO</color>");
+        }
+        else if (flotaEscaladaDual)
         {
             DashboardUI.Instance.ConfigurarEstadoSoporteAMR03(tieneSoporteDedicado, "<color=#38BDF8>SOPORTE / RELEVO 24/7 (80% SoC)</color>");
         }
@@ -2869,6 +3030,31 @@ public class RobotManagerEVE : MonoBehaviour
     {
         if (amr == null) return;
 
+        if (amr == robotAMR_03 && (!ModoEmergenciaAMR03Activo || !TieneContingenciaTitularActiva()))
+        {
+            RevocarEmergenciaYReplegarAMR03("Reincorporación de AMR-03 sin contingencia titular activa");
+
+            if (admisionNuevosPedidosBloqueada && contadorFallasHardwareTurno == 0 && HayUnidadSoporteDisponible())
+            {
+                admisionNuevosPedidosBloqueada = false;
+                motivoBloqueoAdmision = string.Empty;
+                DashboardUI.Instance?.ActualizarBannerTurno($"<b><color=#38BDF8>FLOTA RESTABLECIDA ({ContarAMRsRecuperablesEnTurno()}/{ContarFlotaTotalConfigurada()}):</color> EF. OP: {EficienciaOperativaFlotaActiva:F0}% | <color=#F59E0B>LiFePO4</color></b>");
+            }
+
+            if (!operacionDetenidaPorSeguridad && !turnoEnFaseCritica && palletsEnColaWMS > 0)
+            {
+                DespacharColaDisponible(null);
+            }
+
+            NotificarCambioEstadoAdmisionJSON();
+            return;
+        }
+
+        if ((amr == robotAMR_01 || amr == robotAMR_02) && ModoEmergenciaAMR03Activo && !TieneContingenciaTitularActiva())
+        {
+            RevocarEmergenciaYReplegarAMR03($"Titular {amr.idRobot} recuperado al {amr.bateriaActual:F1}% SoC en Pad Inductivo");
+        }
+
         if (amr == robotAMR_01 && (robotAMR_02 == null || !robotAMR_02.EsRecuperableEnTurno))
         {
             relevo24_7Activo = false;
@@ -2935,6 +3121,10 @@ public class RobotManagerEVE : MonoBehaviour
 
         bool bloqueoPrevioBMS = admisionNuevosPedidosBloqueada;
         bool paradaActivada = RegistrarIncidenteYEvaluarReincidencia(objetivo, RobotAMR.TipoFallaAMR.DescargaCritica3);
+        if (!paradaActivada && !operacionDetenidaPorSeguridad && (objetivo == robotAMR_01 || objetivo == robotAMR_02))
+        {
+            AutorizarDespliegueEmergenciaAMR03($"Colapso BMS <=3% en {objetivo.idRobot}");
+        }
         RobotAMR relevo = (!paradaActivada && !operacionDetenidaPorSeguridad) ? SeleccionarRelevoParaIncidente(objetivo) : null;
         if (bloqueoPrevioBMS && !paradaActivada)
         {
@@ -2992,7 +3182,8 @@ public class RobotManagerEVE : MonoBehaviour
     {
         if (relevo != null && relevo.transform.position.z < RobotAMR.ZUmbralPortico)
         {
-            while (Time.time < tiempoProximoDespachoPermitido)
+            while (turnoIniciado && !turnoCerrado && !SimulacionPausada &&
+                   RelojSimuladorTurno.SegundosTranscurridos < tiempoProximoDespachoPermitido)
             {
                 yield return null;
             }
@@ -3068,7 +3259,7 @@ public class RobotManagerEVE : MonoBehaviour
         indiceWaypointActual = 0;
         parametroRielActual = 0f;
         parametroRielInicializado = true;
-        tiempoUltimaEvaluacionFlujo = -999f;
+        tiempoUltimaEvaluacionFlujo = -999.0;
         tieneObjetivoFlujoActivo = false;
         enDesplazamientoAcompanamiento = false;
         Vector3 posInicial = (waypoints != null && waypoints.Length > 0 && waypoints[0] != null)
@@ -3184,13 +3375,13 @@ public class RobotManagerEVE : MonoBehaviour
 
     public bool ObtenerPuntoInteresOperativo(out Vector3 puntoInteres, bool forzarReevaluacion = false)
     {
-        if (!forzarReevaluacion && Application.isPlaying && (Time.time - tiempoUltimaEvaluacionFlujo) < HisteresisObjetivoFlujoSeg)
+        if (!forzarReevaluacion && Application.isPlaying && (RelojSimuladorTurno.SegundosTranscurridos - tiempoUltimaEvaluacionFlujo) < HisteresisObjetivoFlujoSeg)
         {
             puntoInteres = puntoInteresFlujoCache;
             return tieneObjetivoFlujoActivo;
         }
 
-        tiempoUltimaEvaluacionFlujo = Time.time;
+        tiempoUltimaEvaluacionFlujo = RelojSimuladorTurno.SegundosTranscurridos;
 
         RobotAMR amrFoco = null;
         if (EsAMREnFlujoActivo(robotEjecutor)) amrFoco = robotEjecutor;
@@ -3626,72 +3817,16 @@ public class RobotManagerEVE : MonoBehaviour
         float bateriaAMR01,
         float bateriaAMR02,
         float horaTurnoActual,
-        int amrsActivosFlota = 2)
+        int amrsActivosFlota = 2,
+        float pesoPromedioPalletKg = Pedido.PesoReferenciaBaseKg)
     {
-        const float deltaSoCPedido = 3.85f;
-        const float pisoSeguridadLiFePO4 = RobotAMR.UmbralSeguridadLiFePO4; // 20.0f
-        const float ventanaNominalUnidad = 60.0f; // 80.0% -> 20.0%
-        const float pesoEstibaEstandarKg = 850.0f;
-
-        float energiaRequerida = nuevosPedidos * deltaSoCPedido; // 192.5% para 50 pedidos
-        float energiaDisponible = Mathf.Max(0f, bateriaAMR01 - pisoSeguridadLiFePO4) +
-                                  Mathf.Max(0f, bateriaAMR02 - pisoSeguridadLiFePO4);
-
-        float deficitSoC = Mathf.Max(0f, energiaRequerida - energiaDisponible);
-        float pesoLoteKg = nuevosPedidos * pesoEstibaEstandarKg; // 42,500 kg
-
-        const float duracionTurnoHoras = 8.0f;
-        const float tiempoCicloSimSegundos = 4.50f;
-        float tiempoCicloHorasReales = (tiempoCicloSimSegundos * RobotAMR.FactorCompresionTurno) / 3600f; // 0.20 h/pedido
-        float tasaAbsorcionPorAMR = 1f / tiempoCicloHorasReales; // 5.0 ped/h
-        int amrsVivos = Mathf.Clamp(amrsActivosFlota, 0, 3);
-        float tasaAbsorcionFlotaActual = amrsVivos * tasaAbsorcionPorAMR; // 10.0 ped/h para 2 AMRs
-
-        float horasRestantes = Mathf.Max(0.5f, duracionTurnoHoras - horaTurnoActual);
-        int pedidosAbsorbibles = Mathf.Clamp(Mathf.FloorToInt(horasRestantes * tasaAbsorcionFlotaActual), 0, nuevosPedidos);
-        int pedidosRezagados = Mathf.Max(0, nuevosPedidos - pedidosAbsorbibles);
-        float porcentajeCarryOver = nuevosPedidos > 0 ? (pedidosRezagados / (float)nuevosPedidos) * 100f : 0f;
-
-        EscenarioHorizonte escenario;
-        int amrRequeridos;
-        string etiquetaEscenario;
-
-        if (horaTurnoActual <= 3.0f)
-        {
-            escenario = EscenarioHorizonte.EscenarioA_InicioTurno;
-            amrRequeridos = 3; // 2 activos + 1 relevo en carga inductiva 2h
-            porcentajeCarryOver = 0f;
-            etiquetaEscenario = "ESCENARIO A (INICIO TURNO)";
-        }
-        else if (horaTurnoActual <= 6.0f)
-        {
-            escenario = EscenarioHorizonte.EscenarioB_Madrugada;
-            amrRequeridos = Mathf.Max(4, Mathf.CeilToInt(energiaRequerida / ventanaNominalUnidad));
-            etiquetaEscenario = "ESCENARIO B (MADRUGADA)";
-        }
-        else
-        {
-            escenario = EscenarioHorizonte.EscenarioC_FinalTurno;
-            amrRequeridos = Mathf.CeilToInt(energiaRequerida / ventanaNominalUnidad); // 4 unidades
-            etiquetaEscenario = "ESCENARIO C (FINAL TURNO)";
-        }
-
-        return new ResultadoHorizonteO1
-        {
-            Escenario = escenario,
-            HoraTurnoActual = horaTurnoActual,
-            HorasRestantes = horasRestantes,
-            NuevosPedidos = nuevosPedidos,
-            EnergiaRequeridaSoC = energiaRequerida,
-            EnergiaDisponibleSoC = energiaDisponible,
-            DeficitSoC = deficitSoC,
-            PesoLoteKg = pesoLoteKg,
-            PedidosAbsorbibles = pedidosAbsorbibles,
-            PedidosRezagados = pedidosRezagados,
-            PorcentajeCarryOver = porcentajeCarryOver,
-            AMRRequeridos = amrRequeridos,
-            EtiquetaEscenario = etiquetaEscenario
-        };
+        return ModeloCicloETA.CalcularProyeccionHorizonte(
+            nuevosPedidos,
+            bateriaAMR01,
+            bateriaAMR02,
+            horaTurnoActual,
+            amrsActivosFlota,
+            pesoPromedioPalletKg);
     }
 
     public void ProyectarEstresDeFlota(int nuevosPedidos = 50)
@@ -4336,32 +4471,12 @@ public class RobotManagerEVE : MonoBehaviour
 
     public static float CalcularTiempoCicloReferenciaSeg(float pesoKg)
     {
-        float pesoAplicado = pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg;
-        float vIda = VelocidadNominalFlota;
-        float vCarga = Mathf.Max(0.35f, vIda - (pesoAplicado * RobotAMR.CoeficientePesoNominal));
-        return (DistanciaCicloReferenciaTramoM / vIda) + (DistanciaCicloReferenciaTramoM / vCarga) + TiempoManiobraReferenciaSeg;
+        return ModeloCicloETA.CalcularTiempoCicloReferenciaSeg(pesoKg);
     }
 
     public static float CalcularFactorMasaCiclo(float pesoKg, bool modoDegradacion = false)
     {
-        float pesoAplicado = pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg;
-        float cicloBase = CalcularTiempoCicloReferenciaSeg(Pedido.PesoReferenciaBaseKg);
-        float cicloActual = CalcularTiempoCicloReferenciaSeg(pesoAplicado);
-        float factor = cicloActual > 0f ? Mathf.Min(1.0f, cicloBase / cicloActual) : 1.0f;
-
-        if (pesoAplicado > Pedido.PesoReferenciaBaseKg)
-        {
-            float factorRampaBase = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, Pedido.PesoReferenciaBaseKg);
-            float factorRampaActual = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, pesoAplicado);
-            float ratioRampa = factorRampaBase > 0f ? Mathf.Min(1.0f, factorRampaActual / factorRampaBase) : 1.0f;
-            factor *= Mathf.Lerp(1.0f, ratioRampa, 0.70f);
-        }
-
-        if (modoDegradacion)
-        {
-            factor *= 0.50f;
-        }
-        return Mathf.Clamp01(factor);
+        return ModeloCicloETA.CalcularFactorMasaCiclo(pesoKg, modoDegradacion);
     }
 
     public static float CalcularFactorEnergiaLiFePO4(float bateriaPct, RobotAMR.EstadoRobot estado = RobotAMR.EstadoRobot.Inactivo)
@@ -4379,12 +4494,7 @@ public class RobotManagerEVE : MonoBehaviour
 
     public static float CalcularFactorHolguraTemporalSLA(int palletsCola, float horasRestantes, int amrsActivos = 1)
     {
-        if (palletsCola <= 0) return 1.0f;
-        int n = Mathf.Clamp(amrsActivos, 1, 2);
-        float ventanaMax = (n == 1) ? VentanaAutonomaBuffer1AMRHoras : VentanaAutonomaBuffer2AMRsHoras;
-        float horasEfectivas = Mathf.Min(Mathf.Max(0f, horasRestantes), ventanaMax);
-        float capacidadNominal = TasaNominalPalletHora1AMR * n * horasEfectivas;
-        return capacidadNominal <= 0f ? 0f : Mathf.Min(1.0f, capacidadNominal / palletsCola);
+        return ModeloCicloETA.CalcularFactorHolguraTemporalSLA(palletsCola, horasRestantes, amrsActivos);
     }
 
     public static string ConstruirMotivoCaidaEficienciaDual(
@@ -4620,9 +4730,9 @@ public class RobotManagerEVE : MonoBehaviour
         bool permitirDespachoInmediato,
         bool usarSuavizadoEWMA)
     {
-        float ahora = Time.time;
-        float dt = ultimoTimestampEvaluacionEficiencia >= 0f
-            ? Mathf.Clamp(ahora - ultimoTimestampEvaluacionEficiencia, 0.05f, 2.0f)
+        double ahora = RelojSimuladorTurno.SegundosTranscurridos;
+        float dt = (ultimoTimestampEvaluacionEficiencia >= 0.0 && ahora >= ultimoTimestampEvaluacionEficiencia)
+            ? Mathf.Clamp((float)(ahora - ultimoTimestampEvaluacionEficiencia), 0.05f, 2.0f)
             : 1.0f;
         ultimoTimestampEvaluacionEficiencia = ahora;
 
@@ -4693,10 +4803,11 @@ public class RobotManagerEVE : MonoBehaviour
             : CalcularEficienciaUnitariaAMR(Pedido.PesoReferenciaBaseKg, soc2, palletsEnColaWMS > 0 && robotAMR_02 != null && EstaEnMisionActiva(robotAMR_02) ? palletsEnColaWMS : 0, horasRestantes, 1, est2, deg2, blq2);
         bool amr03ActivoEnPiso = robotAMR_03 != null &&
                                  robotAMR_03.gameObject.activeInHierarchy &&
-                                 !robotAMR_03.EnReservaBanca &&
-                                 (EstaEnMisionActiva(robotAMR_03) ||
-                                  est3 == RobotAMR.EstadoRobot.Recargando ||
-                                  (flotaEscaladaDual && (robotAMR_01 == null || !robotAMR_01.EsRecuperableEnTurno || robotAMR_02 == null || !robotAMR_02.EsRecuperableEnTurno)));
+                                 ((PuedeOperarAMR03EnPista() && !robotAMR_03.EnReservaBanca &&
+                                   (EstaEnMisionActiva(robotAMR_03) ||
+                                    est3 == RobotAMR.EstadoRobot.Recargando ||
+                                    TieneContingenciaTitularActiva())) ||
+                                  EstaEnMisionActiva(robotAMR_03));
         float raw3 = CalcularEficienciaUnitariaAMR(
             peso3,
             soc3,
@@ -4807,7 +4918,14 @@ public class RobotManagerEVE : MonoBehaviour
                     RobotAMR excedente = ElegirUnidadParaBancaPostEntrega();
                     if (excedente != null)
                     {
-                        EnviarUnidadABancaDeReserva(excedente);
+                        if (excedente == robotAMR_03 && !TieneContingenciaTitularActiva())
+                        {
+                            RevocarEmergenciaYReplegarAMR03("Histéresis de repliegue sin contingencia titular activa");
+                        }
+                        else
+                        {
+                            EnviarUnidadABancaDeReserva(excedente);
+                        }
                         DashboardUI.Instance?.RegistrarLog($"<color=#A855F7>[HISTÉRESIS FLOTA]:</color> η promedio = {EficienciaPromedioDual:F1}% (>= {UmbralEficienciaRepliegueBanca:F0}%) y cola baja ({palletsEnColaWMS} pal). Replegando {excedente.idRobot} a banca post-entrega.");
                     }
                     else
@@ -4905,56 +5023,56 @@ public class RobotManagerEVE : MonoBehaviour
         switch (estado)
         {
             case RobotAMR.EstadoRobot.En_Transito:
-            {
-                float dRest = amr.CalcularDistanciaRestanteObjetivoActual();
-                float tTramoVacio;
-                if (float.IsNaN(dRest) || float.IsInfinity(dRest) || dRest < 0f)
                 {
-                    tTramoVacio = cicloRef * 0.30f;
-                }
-                else
-                {
-                    float dRampaPendiente = posZ > zPieRampa
-                        ? Mathf.Min(dRest, Mathf.Max(0f, Mathf.Min(posZ, zFinRampa) - zPieRampa))
-                        : 0f;
-                    float dPlana = Mathf.Max(0f, dRest - dRampaPendiente);
-                    float fDesc = RobotAMR.CalcularFactorVelocidadRampa(true, false, false, 0f);
-                    tTramoVacio = (dPlana / vVacioEff) + (dRampaPendiente / Mathf.Max(0.10f, vVacioEff * fDesc));
-                }
+                    float dRest = amr.CalcularDistanciaRestanteObjetivoActual();
+                    float tTramoVacio;
+                    if (float.IsNaN(dRest) || float.IsInfinity(dRest) || dRest < 0f)
+                    {
+                        tTramoVacio = cicloRef * 0.30f;
+                    }
+                    else
+                    {
+                        float dRampaPendiente = posZ > zPieRampa
+                            ? Mathf.Min(dRest, Mathf.Max(0f, Mathf.Min(posZ, zFinRampa) - zPieRampa))
+                            : 0f;
+                        float dPlana = Mathf.Max(0f, dRest - dRampaPendiente);
+                        float fDesc = RobotAMR.CalcularFactorVelocidadRampa(true, false, false, 0f);
+                        tTramoVacio = (dPlana / vVacioEff) + (dRampaPendiente / Mathf.Max(0.10f, vVacioEff * fDesc));
+                    }
 
-                float tCarga = amr.EstimarSegundosTramoCargadoRackAMuelle();
-                return tTramoVacio + RobotAMR.DuracionManiobraExtraccionSeg + tCarga + RobotAMR.DuracionManiobraEntregaSeg;
-            }
+                    float tCarga = amr.EstimarSegundosTramoCargadoRackAMuelle();
+                    return tTramoVacio + RobotAMR.DuracionManiobraExtraccionSeg + tCarga + RobotAMR.DuracionManiobraEntregaSeg;
+                }
             case RobotAMR.EstadoRobot.Extrayendo:
-            {
-                float tExtRest = amr.ObtenerTiempoRestanteExtraccionSeg();
-                float tCarga = amr.EstimarSegundosTramoCargadoRackAMuelle();
-                return tExtRest + tCarga + RobotAMR.DuracionManiobraEntregaSeg;
-            }
+                {
+                    float tExtRest = amr.ObtenerTiempoRestanteExtraccionSeg();
+                    float tCarga = amr.EstimarSegundosTramoCargadoRackAMuelle();
+                    return tExtRest + tCarga + RobotAMR.DuracionManiobraEntregaSeg;
+                }
             case RobotAMR.EstadoRobot.Transportando:
-            {
-                float dRest = amr.CalcularDistanciaRestanteObjetivoActual();
-                float tTramoCargado;
-                if (float.IsNaN(dRest) || float.IsInfinity(dRest) || dRest < 0f)
                 {
-                    tTramoCargado = cicloRef * 0.50f;
-                }
-                else
-                {
-                    float dRampaPendiente = posZ < zFinRampa
-                        ? Mathf.Min(dRest, Mathf.Max(0f, zFinRampa - Mathf.Max(posZ, zPieRampa)))
-                        : 0f;
-                    float dPlana = Mathf.Max(0f, dRest - dRampaPendiente);
-                    float fSubida = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, peso);
-                    tTramoCargado = (dPlana / vCargaEff) + (dRampaPendiente / Mathf.Max(0.10f, vCargaEff * fSubida));
-                }
+                    float dRest = amr.CalcularDistanciaRestanteObjetivoActual();
+                    float tTramoCargado;
+                    if (float.IsNaN(dRest) || float.IsInfinity(dRest) || dRest < 0f)
+                    {
+                        tTramoCargado = cicloRef * 0.50f;
+                    }
+                    else
+                    {
+                        float dRampaPendiente = posZ < zFinRampa
+                            ? Mathf.Min(dRest, Mathf.Max(0f, zFinRampa - Mathf.Max(posZ, zPieRampa)))
+                            : 0f;
+                        float dPlana = Mathf.Max(0f, dRest - dRampaPendiente);
+                        float fSubida = RobotAMR.CalcularFactorVelocidadRampa(true, true, true, peso);
+                        tTramoCargado = (dPlana / vCargaEff) + (dRampaPendiente / Mathf.Max(0.10f, vCargaEff * fSubida));
+                    }
 
-                return tTramoCargado + RobotAMR.DuracionManiobraEntregaSeg;
-            }
+                    return tTramoCargado + RobotAMR.DuracionManiobraEntregaSeg;
+                }
             case RobotAMR.EstadoRobot.Entregando:
-            {
-                return amr.ObtenerTiempoRestanteEntregaSeg();
-            }
+                {
+                    return amr.ObtenerTiempoRestanteEntregaSeg();
+                }
             default:
                 return cicloRef;
         }

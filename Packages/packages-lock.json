@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "com.gamebooom.unity.mcp": {
-      "version": "https://github.com/FunplayAI/funplay-unity-mcp.git#v0.7.10",
+      "version": "https://github.com/FunplayAI/funplay-unity-mcp.git#v0.8.1",
       "depth": 0,
       "source": "git",
       "dependencies": {
@@ -9,7 +9,7 @@
         "com.unity.inputsystem": "1.7.0",
         "com.unity.ugui": "1.0.0"
       },
-      "hash": "f95ed967fd85c7184b7c6f1aabc913ea507aa8de"
+      "hash": "1e841af318d000ff8500e8d7965cd06815c3ea10"
     },
     "com.unity.ai.navigation": {
       "version": "1.1.7",

@@ -443,5 +443,37 @@ namespace ProyectoBodega.Tests.EditMode
             List<List<string>> filasEventos = ParsearCSV(res.RutaEventosBuzonCSV);
             Assert.AreEqual(8, filasEventos[0].Count, "eventos_y_buzon.csv debe conservar exactamente 8 columnas.");
         }
+
+        [Test]
+        public void ExportarPaqueteProductividad_CoherenciaEnergiaWhYRelojTurno_Conserva8ColsEnEventos()
+        {
+            RobotManagerEVE eve = CrearEVE(out _, out _, out RobotAMR amr01);
+            eve.GenerarNuevoRunId();
+
+            const float deltaSoC = 5.5f;
+            float energiaWh = ModeloEnergiaKMP1500.ConvertirPorcentajeSoCAWh(deltaSoC);
+            amr01.bateriaActual = 80.0f - deltaSoC;
+            amr01.MetricasTurno.EnergiaConsumidaWh = energiaWh;
+
+            double inicioSeg = RelojSimuladorTurno.SegundosTranscurridos;
+            RelojSimuladorTurno.AvanzarTickSimulador(220.0);
+            float duracionMedida = (float)(RelojSimuladorTurno.SegundosTranscurridos - inicioSeg);
+            amr01.MetricasTurno.RegistrarEntrega(1000f, duracionMedida);
+
+            ResultadoExportacionProductividad res = ExportadorTelemetriaCSV.ExportarPaqueteProductividad(
+                out _,
+                motivoDisparo: "TEST_M21_ENERGIA",
+                directorioBasePersonalizado: directorioTempTests,
+                registrarEnHistorico: false,
+                notificarUI: false);
+
+            ResumenCorridaJsonDTO dto = JsonUtility.FromJson<ResumenCorridaJsonDTO>(
+                File.ReadAllText(res.RutaResumenJSON, new UTF8Encoding(true)));
+            Assert.AreEqual(deltaSoC * 60.0f, dto.energia_consumida_total_wh, 1e-2f);
+            Assert.AreEqual(220.0f, dto.tiempo_ciclo_prom_seg, 1e-2f);
+
+            List<List<string>> filasEventos = ParsearCSV(res.RutaEventosBuzonCSV);
+            Assert.AreEqual(8, filasEventos[0].Count);
+        }
     }
 }

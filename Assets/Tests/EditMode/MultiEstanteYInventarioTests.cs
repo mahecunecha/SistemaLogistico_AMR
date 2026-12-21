@@ -506,7 +506,7 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void AcumulacionLotesDe30_ActivaAMR02AlSuperarUmbral85PorCiento()
         {
-            Assert.AreEqual(18.0f, RobotManagerEVE.TasaNominalPalletHora1AMR, 1e-3f);
+            Assert.AreEqual(16.2f, RobotManagerEVE.TasaNominalPalletHora1AMR, 1e-3f);
 
             ModuloDespachoTMS tms = CrearObjeto("Test_TMS_Acum30").AddComponent<ModuloDespachoTMS>();
             tms.muelleCamion01 = CrearObjeto("M1_Acum30").transform;

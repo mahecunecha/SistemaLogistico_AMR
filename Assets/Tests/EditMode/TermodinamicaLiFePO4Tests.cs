@@ -42,7 +42,7 @@ namespace ProyectoBodega.Tests.EditMode
         [Test]
         public void EvaluarViabilidadLiFePO4_Frontera850KgVs920Kg_DiferenciaViableDeInviable()
         {
-            const float bateriaInicial = 20.47f;
+            const float bateriaInicial = 20.53f;
             const float distanciaIda = 100f;
             const float distanciaVuelta = 100f;
 
@@ -64,12 +64,12 @@ namespace ProyectoBodega.Tests.EditMode
                 amr.coeficienteCarga,
                 out float restante920);
 
-            Assert.IsTrue(viable850, "Carga nominal 850 kg debe resultar viable en la frontera.");
-            Assert.AreEqual(20.02364f, restante850, 1e-3f);
+            Assert.IsTrue(viable850, "Carga nominal 850 kg debe resultar viable en la frontera (incluyendo consumoIdle y rampa).");
+            Assert.AreEqual(20.02929f, restante850, 1e-3f);
             Assert.GreaterOrEqual(restante850, RobotAMR.UmbralSeguridadLiFePO4);
 
             Assert.IsFalse(viable920, "Carga crítica 920 kg debe violar el umbral de seguridad 20.0%.");
-            Assert.AreEqual(19.99247f, restante920, 1e-3f);
+            Assert.AreEqual(19.99588f, restante920, 1e-3f);
             Assert.Less(restante920, RobotAMR.UmbralSeguridadLiFePO4);
         }
 
@@ -491,16 +491,114 @@ namespace ProyectoBodega.Tests.EditMode
             Assert.AreEqual(0.72f, velSub1000, 1e-3f);
             Assert.AreEqual(0.62f, velSub1250, 1e-3f);
 
-            float consSub850 = RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 850f);
-            float consSub1000 = RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 1000f);
-            float consSub1250 = RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 1250f);
-            Assert.AreEqual(1.45f, consSub850, 1e-3f);
-            Assert.AreEqual(1.60f, consSub1000, 1e-3f);
-            Assert.AreEqual(1.85f, consSub1250, 1e-3f);
+            // Sin doble conteo en ascenso: la rodadura base es 1.0x y la energía extra proviene únicamente del trabajo gravitacional
+            Assert.AreEqual(1.0f, RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 850f), 1e-4f);
+            Assert.AreEqual(1.0f, RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 1000f), 1e-4f);
+            Assert.AreEqual(1.0f, RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, true, true, 1250f), 1e-4f);
+            Assert.AreEqual(1.0f, ModeloEnergiaKMP1500.CalcularFactorRodaduraRampa(true, true), 1e-4f);
 
-            // Bajada moderada (sin carga 0.65f, menor esfuerzo 0.80f)
+            // Bajada moderada (sin carga 0.65f, rodadura 0.80f y 0 trabajo gravitacional)
             Assert.AreEqual(RobotAMR.FactorVelocidadDescensoRampa, RobotAMR.CalcularFactorVelocidadRampa(true, false, false, 1000f), 1e-3f);
             Assert.AreEqual(0.80f, RobotAMR.CalcularFactorEsfuerzoConsumoRampa(true, false, false, 1000f), 1e-3f);
+            Assert.AreEqual(0.80f, ModeloEnergiaKMP1500.CalcularFactorRodaduraRampa(true, false), 1e-3f);
+
+            float consumoPlano = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                13.65f, 0f, 1000f, amr.coeficienteVacio, amr.coeficienteCarga, true, false, false, 1.0f);
+            float consumoAscenso = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                13.65f, ModeloEnergiaKMP1500.DesnivelRampaCamionM, 1000f, amr.coeficienteVacio, amr.coeficienteCarga, true, true, true, 1.0f);
+            float trabajoGrav = ModeloEnergiaKMP1500.CalcularConsumoAscensoGravitacionalPct(
+                ModeloEnergiaKMP1500.DesnivelRampaCamionM, 1000f);
+            Assert.AreEqual(consumoPlano + trabajoGrav, consumoAscenso, 1e-5f);
+
+            float consumoDescenso = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                13.65f, 0f, 0f, amr.coeficienteVacio, amr.coeficienteCarga, false, true, false, 1.0f);
+            float consumoVacioPlano = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                13.65f, 0f, 0f, amr.coeficienteVacio, amr.coeficienteCarga, false, false, false, 1.0f);
+            Assert.AreEqual(consumoVacioPlano * 0.80f, consumoDescenso, 1e-5f);
+        }
+
+        [Test]
+        public void PredictoresUnificados_ConsumoIdleDesnivelRestanteYRetornoPad()
+        {
+            // Desnivel restante = 0 consume estrictamente menos que ascender la rampa completa
+            RobotAMR.EvaluarViabilidadEntregaEscalon6(
+                5.6f, true, 20f, 850f, amr.coeficienteVacio, amr.coeficienteCarga,
+                amr.consumoIdle, ModeloEnergiaKMP1500.DesnivelRampaCamionM, amr.VelocidadBase,
+                out float restanteAbajo, out string motivoAbajo);
+            Assert.IsEmpty(motivoAbajo);
+
+            RobotAMR.EvaluarViabilidadEntregaEscalon6(
+                5.6f, true, 20f, 850f, amr.coeficienteVacio, amr.coeficienteCarga,
+                amr.consumoIdle, 0f, amr.VelocidadBase,
+                out float restanteArriba, out string motivoArriba);
+            Assert.IsEmpty(motivoArriba);
+            Assert.Greater(restanteArriba, restanteAbajo);
+
+            // Incluir consumoIdle a SoC < 20% (factor 0.5x velocidad) reduce la batería proyectada frente a idle = 0
+            RobotAMR.EvaluarViabilidadLiFePO4(
+                19.5f, 80f, 80f, 1000f, amr.coeficienteVacio, amr.coeficienteCarga,
+                0f, ModeloEnergiaKMP1500.DesnivelRampaCamionM, amr.VelocidadBase,
+                out float sinIdle);
+            RobotAMR.EvaluarViabilidadLiFePO4(
+                19.5f, 80f, 80f, 1000f, amr.coeficienteVacio, amr.coeficienteCarga,
+                amr.consumoIdle, ModeloEnergiaKMP1500.DesnivelRampaCamionM, amr.VelocidadBase,
+                out float conIdle);
+            Assert.Less(conIdle, sinIdle);
+
+            // Retorno a Pad incluye tracción vacía + bajada 0.80x + idle
+            bool retornoOk = ModeloEnergiaKMP1500.EvaluarViabilidadRetornoPad(
+                5.0f, 60f, 1.81f, 0.25886f, amr.coeficienteVacio, amr.coeficienteCarga, amr.consumoIdle,
+                out float restantePadOk);
+            Assert.IsTrue(retornoOk);
+            Assert.Less(restantePadOk, 5.0f);
+            Assert.Greater(restantePadOk, ModeloEnergiaKMP1500.UmbralApagadoInminente3 + 0.30f);
+
+            bool retornoFail = ModeloEnergiaKMP1500.EvaluarViabilidadRetornoPad(
+                3.31f, 60f, 0.25886f, 0.25886f, amr.coeficienteVacio, amr.coeficienteCarga, amr.consumoIdle,
+                out float restantePadFail);
+            Assert.IsFalse(retornoFail);
+            Assert.LessOrEqual(restantePadFail, ModeloEnergiaKMP1500.UmbralApagadoInminente3 + 0.30f);
+        }
+
+        [Test]
+        public void RuidoTermicoPerlin_DeterministaPorUnidadYRecargaRestante()
+        {
+            double t = 42.5;
+            float r1a = ModeloEnergiaKMP1500.CalcularFactorRuidoTermico(1, t);
+            float r1b = ModeloEnergiaKMP1500.CalcularFactorRuidoTermico(1, t);
+            float r2 = ModeloEnergiaKMP1500.CalcularFactorRuidoTermico(2, t);
+            float r3 = ModeloEnergiaKMP1500.CalcularFactorRuidoTermico(3, t);
+
+            Assert.AreEqual(r1a, r1b, 1e-6f);
+            Assert.AreNotEqual(r1a, r2);
+            Assert.AreNotEqual(r2, r3);
+            Assert.GreaterOrEqual(r1a, ModeloEnergiaKMP1500.RuidoTermicoMin);
+            Assert.LessOrEqual(r1a, ModeloEnergiaKMP1500.RuidoTermicoMax);
+
+            Assert.AreEqual(7200f, ModeloEnergiaKMP1500.EstimarTiempoRecargaRestanteSeg(20f, 80f), 1e-2f);
+            Assert.AreEqual(3600f, ModeloEnergiaKMP1500.EstimarTiempoRecargaRestanteSeg(50f, 80f), 1e-2f);
+            Assert.AreEqual(0f, ModeloEnergiaKMP1500.EstimarTiempoRecargaRestanteSeg(80f, 80f), 1e-4f);
+        }
+
+        [Test]
+        public void FallasCriticasYHardware_PreservanMetricasAcumuladasDelTurno()
+        {
+            amr.MetricasTurno.Reiniciar(80.0f);
+            amr.MetricasTurno.RegistrarEntrega(1050f, 215.5f);
+            amr.MetricasTurno.EnergiaConsumidaWh = 34.2f;
+            amr.MetricasTurno.DistanciaCargadoM = 85.0f;
+
+            amr.ForzarApagadoCriticoBMS();
+            Assert.AreEqual(1, amr.MetricasTurno.PalletsEntregados);
+            Assert.AreEqual(1050f, amr.MetricasTurno.PesoMovidoKg, 1e-2f);
+            Assert.AreEqual(34.2f, amr.MetricasTurno.EnergiaConsumidaWh, 1e-2f);
+            Assert.AreEqual(85.0f, amr.MetricasTurno.DistanciaCargadoM, 1e-2f);
+
+            amr.ForzarFallaHardwareIrrecuperable(out _);
+            Assert.AreEqual(1, amr.MetricasTurno.PalletsEntregados);
+            Assert.AreEqual(1050f, amr.MetricasTurno.PesoMovidoKg, 1e-2f);
+            Assert.AreEqual(34.2f, amr.MetricasTurno.EnergiaConsumidaWh, 1e-2f);
+            Assert.AreEqual(85.0f, amr.MetricasTurno.DistanciaCargadoM, 1e-2f);
         }
     }
 }
