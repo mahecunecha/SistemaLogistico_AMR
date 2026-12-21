@@ -121,6 +121,23 @@ public static class ExportadorTelemetriaCSV
         return resultado.RutaResumenTurnoCSV;
     }
 
+    public static bool EsUnidadActivaEnPiso(RobotManagerEVE eve, RobotAMR amr)
+    {
+        if (amr == null || !amr.gameObject.activeInHierarchy) return false;
+        if (eve != null && amr == eve.robotAMR_03 && !eve.PuedeOperarAMR03EnPista()) return false;
+        return amr.EsRecuperableEnTurno && !amr.EnReservaBanca;
+    }
+
+    public static int ContarAMRsActivosEnPiso(RobotManagerEVE eve)
+    {
+        if (eve == null) return 0;
+        int activos = 0;
+        if (EsUnidadActivaEnPiso(eve, eve.robotAMR_01)) activos++;
+        if (EsUnidadActivaEnPiso(eve, eve.robotAMR_02)) activos++;
+        if (EsUnidadActivaEnPiso(eve, eve.robotAMR_03)) activos++;
+        return activos;
+    }
+
     public static ResultadoExportacionProductividad ExportarPaqueteProductividad(
         out int totalFilasExportadas,
         string motivoDisparo = "MANUAL_HUD",
@@ -242,7 +259,7 @@ public static class ExportadorTelemetriaCSV
             RobotAMR amr = flota[i];
             if (amr == null) continue;
 
-            if (amr.EsRecuperableEnTurno && !amr.EnReservaBanca)
+            if (EsUnidadActivaEnPiso(eve, amr))
             {
                 activosPiso++;
             }
@@ -445,7 +462,7 @@ public static class ExportadorTelemetriaCSV
                 amr.idRobot ?? $"AMR-0{i + 1}",
                 amr.estadoActual.ToString(),
                 amr.tipoFallaActual.ToString(),
-                amr.EnReservaBanca ? "TRUE" : "FALSE",
+                (amr.EnReservaBanca || (eve != null && amr == eve.robotAMR_03 && !eve.PuedeOperarAMR03EnPista())) ? "TRUE" : "FALSE",
                 amr.RetornandoABanca ? "TRUE" : "FALSE",
                 m.PalletsEntregados.ToString(inv),
                 FormatearFloat(m.PesoMovidoKg, inv, "F1"),

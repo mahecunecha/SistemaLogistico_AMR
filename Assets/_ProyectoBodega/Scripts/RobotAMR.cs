@@ -21,7 +21,7 @@ public class RobotAMR : MonoBehaviour
         public int indiceFilaManifiesto;
         public GameObject stockOcultadoOriginal;
     }
-    
+
     public event System.Action<EstadoRobot> OnEstadoCambiado;
 
     [Header("Identidad de Flota")]
@@ -229,7 +229,7 @@ public class RobotAMR : MonoBehaviour
     public const float LongitudRampaCamionM = 13.65f;
     private string idLoteMisionActual = string.Empty;
     private string horaDespachoMisionActual = string.Empty;
-    private float timestampInicioCicloActual = -1f;
+    private double timestampInicioCicloActual = -1.0;
     private float tiempoEsperaCicloActualSeg = 0f;
     private float tiempoRestanteManiobraSeg = 0f;
     private bool enCorrutinaManiobraActiva = false;
@@ -475,10 +475,9 @@ public class RobotAMR : MonoBehaviour
         colaWaypoints.Clear();
         palletObjetivoRecoleccionPasillo = null;
         pedidoActual = null;
-        MetricasTurno.Reiniciar(80.0f);
         idLoteMisionActual = string.Empty;
         horaDespachoMisionActual = string.Empty;
-        timestampInicioCicloActual = -1f;
+        timestampInicioCicloActual = -1.0;
         tiempoEsperaCicloActualSeg = 0f;
         tiempoRestanteManiobraSeg = 0f;
         enCorrutinaManiobraActiva = false;
@@ -1656,14 +1655,12 @@ public class RobotAMR : MonoBehaviour
 
     public static float ConvertirWhAPorcentajeSoC(float energiaWh)
     {
-        if (energiaWh <= 0f) return 0f;
-        return (energiaWh / CapacidadPackWh) * 100.0f;
+        return ModeloEnergiaKMP1500.ConvertirWhAPorcentajeSoC(energiaWh);
     }
 
     public static float ConvertirPorcentajeSoCAWh(float deltaSoCPct)
     {
-        if (deltaSoCPct <= 0f) return 0f;
-        return deltaSoCPct * WhPorPorcentajeSoC;
+        return ModeloEnergiaKMP1500.ConvertirPorcentajeSoCAWh(deltaSoCPct);
     }
 
     public static float CalcularConsumoTramoWh(
@@ -1674,30 +1671,18 @@ public class RobotAMR : MonoBehaviour
         bool cargado,
         float factorRuidoTermico = 1.15f)
     {
-        if (distanciaMetros <= 0f) return 0f;
-        if (!cargado)
-        {
-            return (distanciaMetros * coefVacio) * WhPorPorcentajeSoC;
-        }
-
-        float pesoEfectivo = pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg;
-        float factorCargaRelativa = pesoEfectivo / Pedido.PesoReferenciaBaseKg;
-        float tasaPorMetro = coefVacio + (coefCarga * (pesoEfectivo / 100.0f) * factorCargaRelativa);
-        float pct = distanciaMetros * tasaPorMetro * factorRuidoTermico;
-        return pct * WhPorPorcentajeSoC;
+        return ModeloEnergiaKMP1500.CalcularConsumoTramoWh(
+            distanciaMetros, pesoKg, coefVacio, coefCarga, cargado, factorRuidoTermico);
     }
 
     public static float CalcularConsumoAscensoGravitacionalWh(float deltaAlturaMetros, float pesoCargaKg = 0f)
     {
-        if (deltaAlturaMetros <= 0f) return 0f;
-        float masaTotalKg = MasaChasisKMFKg + Mathf.Max(0f, pesoCargaKg);
-        float energiaJoules = (masaTotalKg * 9.81f * deltaAlturaMetros) / EficienciaTraccionAscenso;
-        return energiaJoules / 3600.0f;
+        return ModeloEnergiaKMP1500.CalcularConsumoAscensoGravitacionalWh(deltaAlturaMetros, pesoCargaKg);
     }
 
     public static float CalcularConsumoAscensoGravitacionalPct(float deltaAlturaMetros, float pesoCargaKg = 0f)
     {
-        return ConvertirWhAPorcentajeSoC(CalcularConsumoAscensoGravitacionalWh(deltaAlturaMetros, pesoCargaKg));
+        return ModeloEnergiaKMP1500.CalcularConsumoAscensoGravitacionalPct(deltaAlturaMetros, pesoCargaKg);
     }
 
     public static float EstimarAutonomiaVentanaUtilHoras(
@@ -1707,56 +1692,18 @@ public class RobotAMR : MonoBehaviour
         float coefCarga,
         float consumoIdlePctSeg)
     {
-        float peso = Mathf.Clamp(
-            pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg,
-            Pedido.PesoMinimoIndustrialKg,
-            Pedido.PesoMaximoIndustrialKg);
-        float vVacio = VelocidadMaximaNominalKMF;
-        float vCarga = Mathf.Max(0.35f, VelocidadMaximaNominalKMF - (peso * CoeficientePesoNominal));
-        float largoRampa = Mathf.Min(13.65f, Mathf.Max(0f, distanciaTramoM));
-        float tramoPlano = Mathf.Max(0f, distanciaTramoM - largoRampa);
-
-        float fVelSubida = CalcularFactorVelocidadRampa(true, true, true, peso);
-        float fConsSubida = CalcularFactorEsfuerzoConsumoRampa(true, true, true, peso);
-        float fVelBajada = CalcularFactorVelocidadRampa(true, false, false, 0f);
-        float fConsBajada = CalcularFactorEsfuerzoConsumoRampa(true, false, false, 0f);
-
-        float tIda = (tramoPlano / vVacio) + (largoRampa / (vVacio * fVelBajada));
-        float tVuelta = (tramoPlano / vCarga) + (largoRampa / (vCarga * fVelSubida));
-        const float tEspera = 10.0f;
-        float tCiclo = tIda + tVuelta + DuracionElevacionCicloReferenciaSeg + tEspera;
-
-        const float ruidoPromedio = 1.065f;
-        float eIda = CalcularConsumoTramo(tramoPlano, 0f, coefVacio, coefCarga, false, 1.0f)
-                   + CalcularConsumoTramo(largoRampa, 0f, coefVacio, coefCarga, false, 1.0f) * fConsBajada;
-        float eVuelta = CalcularConsumoTramo(tramoPlano, peso, coefVacio, coefCarga, true, ruidoPromedio)
-                      + CalcularConsumoTramo(largoRampa, peso, coefVacio, coefCarga, true, ruidoPromedio) * fConsSubida;
-        float eElev = CalcularConsumoElevacionPct(DuracionElevacionCicloReferenciaSeg, peso);
-        float eGrav = CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, peso);
-        float eIdle = (tIda + tVuelta + DuracionElevacionCicloReferenciaSeg) * consumoIdlePctSeg
-                    + tEspera * (consumoIdlePctSeg * 0.5f);
-
-        float eTotalCiclo = eIda + eVuelta + eElev + eGrav + eIdle;
-        if (eTotalCiclo <= 0f) return 0f;
-        float tasaPctHora = eTotalCiclo * (3600.0f / tCiclo);
-        return VentanaRecargaNominalPct / tasaPctHora;
+        return ModeloCicloETA.EstimarAutonomiaVentanaUtilHoras(
+            pesoKg, distanciaTramoM, coefVacio, coefCarga, consumoIdlePctSeg);
     }
 
     public static float CalcularConsumoElevacionWh(float duracionSegundos, float pesoKg = Pedido.PesoReferenciaBaseKg)
     {
-        if (duracionSegundos <= 0f) return 0f;
-        float pesoClamped = Mathf.Clamp(
-            pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg,
-            Pedido.PesoMinimoIndustrialKg,
-            Pedido.PesoMaximoIndustrialKg);
-        float factorCarga = 1.0f + ((pesoClamped - Pedido.PesoReferenciaBaseKg) * 0.0005f); // 1.00 en base 1,000 kg -> 3.0 kW nominales
-        float potenciaW = (PotenciaElevacionNominalKw * 1000.0f) * factorCarga;
-        return (potenciaW * duracionSegundos) / 3600.0f;
+        return ModeloEnergiaKMP1500.CalcularConsumoElevacionWh(duracionSegundos, pesoKg);
     }
 
     public static float CalcularConsumoElevacionPct(float duracionSegundos, float pesoKg = Pedido.PesoReferenciaBaseKg)
     {
-        return ConvertirWhAPorcentajeSoC(CalcularConsumoElevacionWh(duracionSegundos, pesoKg));
+        return ModeloEnergiaKMP1500.CalcularConsumoElevacionPct(duracionSegundos, pesoKg);
     }
 
     public static float CalcularConsumoTramo(
@@ -1767,8 +1714,8 @@ public class RobotAMR : MonoBehaviour
         bool cargado,
         float factorRuidoTermico = 1.15f)
     {
-        return ConvertirWhAPorcentajeSoC(
-            CalcularConsumoTramoWh(distanciaMetros, pesoKg, coefVacio, coefCarga, cargado, factorRuidoTermico));
+        return ModeloEnergiaKMP1500.CalcularConsumoTramo(
+            distanciaMetros, pesoKg, coefVacio, coefCarga, cargado, factorRuidoTermico);
     }
 
     public static bool EvaluarViabilidadLiFePO4(
@@ -1780,16 +1727,40 @@ public class RobotAMR : MonoBehaviour
         float coefCarga,
         out float bateriaRestanteEstimada)
     {
-        // Proyección del consumo: ida vacío + vuelta cargado + elevación y ascenso gravitacional en muelle
-        float gastoIda = CalcularConsumoTramo(distanciaIda, pesoKg, coefVacio, coefCarga, false, 1.0f);
-        float gastoVuelta = CalcularConsumoTramo(distanciaVuelta, pesoKg, coefVacio, coefCarga, true, 1.15f);
-        float gastoOperativoCiclo = distanciaVuelta > 0f
-            ? (CalcularConsumoElevacionPct(DuracionElevacionCicloReferenciaSeg, pesoKg) + CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, pesoKg))
-            : 0f;
-        float gastoProyectadoTotal = gastoIda + gastoVuelta + gastoOperativoCiclo;
+        return ModeloEnergiaKMP1500.EvaluarViabilidadLiFePO4(
+            bateriaActual,
+            distanciaIda,
+            distanciaVuelta,
+            pesoKg,
+            coefVacio,
+            coefCarga,
+            out bateriaRestanteEstimada,
+            ModeloEnergiaKMP1500.ConsumoIdleDefault);
+    }
 
-        bateriaRestanteEstimada = bateriaActual - gastoProyectadoTotal;
-        return bateriaRestanteEstimada >= UmbralSeguridadLiFePO4;
+    public static bool EvaluarViabilidadLiFePO4(
+        float bateriaActual,
+        float distanciaIda,
+        float distanciaVuelta,
+        float pesoKg,
+        float coefVacio,
+        float coefCarga,
+        float consumoIdlePctSeg,
+        float desnivelRestanteM,
+        float velocidadBaseEval,
+        out float bateriaRestanteEstimada)
+    {
+        return ModeloEnergiaKMP1500.EvaluarViabilidadLiFePO4(
+            bateriaActual,
+            distanciaIda,
+            distanciaVuelta,
+            pesoKg,
+            coefVacio,
+            coefCarga,
+            out bateriaRestanteEstimada,
+            consumoIdlePctSeg,
+            desnivelRestanteM,
+            velocidadBaseEval);
     }
 
     public static bool EvaluarViabilidadEntregaEscalon6(
@@ -1802,28 +1773,43 @@ public class RobotAMR : MonoBehaviour
         out float bateriaRestanteTrasEntrega,
         out string motivoNoViable)
     {
-        if (!muelleAbierto)
-        {
-            bateriaRestanteTrasEntrega = bateriaActual;
-            motivoNoViable = "Muelle destino cerrado/sellado o en inspección humana";
-            return false;
-        }
+        return ModeloEnergiaKMP1500.EvaluarViabilidadEntregaEscalon6(
+            bateriaActual,
+            muelleAbierto,
+            distanciaRestanteMuelle,
+            pesoKg,
+            coefVacio,
+            coefCarga,
+            out bateriaRestanteTrasEntrega,
+            out motivoNoViable,
+            ModeloEnergiaKMP1500.ConsumoIdleDefault);
+    }
 
-        float gastoMuelle = CalcularConsumoTramo(distanciaRestanteMuelle, pesoKg, coefVacio, coefCarga, true, 1.15f);
-        if (distanciaRestanteMuelle > 0f)
-        {
-            gastoMuelle += CalcularConsumoElevacionPct(1.95f, pesoKg) + CalcularConsumoAscensoGravitacionalPct(DesnivelRampaCamionM, pesoKg);
-        }
-        bateriaRestanteTrasEntrega = bateriaActual - gastoMuelle;
-        float pisoMinimo = UmbralApagadoInminente3 + ReservaSeguridadEscalon6;
-        if (bateriaRestanteTrasEntrega <= pisoMinimo)
-        {
-            motivoNoViable = $"Energía proyectada tras entrega ({bateriaRestanteTrasEntrega:F2}%) insuficiente (requiere > {pisoMinimo:F2}%)";
-            return false;
-        }
-
-        motivoNoViable = string.Empty;
-        return true;
+    public static bool EvaluarViabilidadEntregaEscalon6(
+        float bateriaActual,
+        bool muelleAbierto,
+        float distanciaRestanteMuelle,
+        float pesoKg,
+        float coefVacio,
+        float coefCarga,
+        float consumoIdlePctSeg,
+        float desnivelRestanteM,
+        float velocidadBaseEval,
+        out float bateriaRestanteTrasEntrega,
+        out string motivoNoViable)
+    {
+        return ModeloEnergiaKMP1500.EvaluarViabilidadEntregaEscalon6(
+            bateriaActual,
+            muelleAbierto,
+            distanciaRestanteMuelle,
+            pesoKg,
+            coefVacio,
+            coefCarga,
+            out bateriaRestanteTrasEntrega,
+            out motivoNoViable,
+            consumoIdlePctSeg,
+            desnivelRestanteM,
+            velocidadBaseEval);
     }
 
     public bool EvaluarYActuarEscalon6(out string diagnostico)
@@ -1835,10 +1821,12 @@ public class RobotAMR : MonoBehaviour
         {
             bool muelleAbierto = tms == null || tms.EstaMuelleAbiertoParaEntrega(numCamionAsignado);
             float distMuelle = 0f;
+            float desnivelRestante = 0f;
             if (zonaTransferencia != null)
             {
                 Vector3 posParada = ObtenerPosicionParadaDescargaActiva();
                 distMuelle = CalcularDistanciaNavMesh(transform.position, posParada, null, null);
+                desnivelRestante = Mathf.Max(0f, posParada.y - transform.position.y);
             }
             float pesoKg = (pedidoActual != null && pedidoActual.peso_kg > 0f) ? pedidoActual.peso_kg : Pedido.PesoReferenciaBaseKg;
 
@@ -1849,6 +1837,9 @@ public class RobotAMR : MonoBehaviour
                 pesoKg,
                 coeficienteVacio,
                 coeficienteCarga,
+                consumoIdle,
+                desnivelRestante,
+                velocidadBase,
                 out float restante,
                 out string motivo))
             {
@@ -1868,10 +1859,18 @@ public class RobotAMR : MonoBehaviour
 
         Vector3 posPad = managerEVE != null ? managerEVE.ObtenerPosicionPadPorUnidad(this) : transform.position;
         float distPad = CalcularDistanciaNavMesh(transform.position, posPad, null, null);
-        float gastoPad = CalcularConsumoTramo(distPad, 0f, coeficienteVacio, coeficienteCarga, false, 1.0f);
-        float restantePad = bateriaActual - gastoPad;
+        bool retornoViable = ModeloEnergiaKMP1500.EvaluarViabilidadRetornoPad(
+            bateriaActual,
+            distPad,
+            transform.position.y,
+            posPad.y,
+            coeficienteVacio,
+            coeficienteCarga,
+            consumoIdle,
+            out float restantePad,
+            velocidadBase);
 
-        if (restantePad > UmbralApagadoInminente3 + 0.30f)
+        if (retornoViable)
         {
             if (managerEVE != null)
             {
@@ -1910,10 +1909,12 @@ public class RobotAMR : MonoBehaviour
 
         float distanciaIda = CalcularDistanciaNavMesh(transform.position, destino.position, null, destino);
         float distanciaVuelta = 0f;
+        float desnivelRestante = 0f;
         if (zonaTransferencia != null)
         {
             Vector3 destinoSlotCamion = ObtenerPosicionParadaDescargaActiva();
             distanciaVuelta = CalcularDistanciaNavMesh(destino.position, destinoSlotCamion, destino, null);
+            desnivelRestante = Mathf.Max(0f, destinoSlotCamion.y - transform.position.y);
         }
 
         float pesoKg = (pedido != null && pedido.peso_kg > 0f) ? pedido.peso_kg : Pedido.PesoReferenciaBaseKg;
@@ -1924,6 +1925,9 @@ public class RobotAMR : MonoBehaviour
             pesoKg,
             coeficienteVacio,
             coeficienteCarga,
+            consumoIdle,
+            desnivelRestante,
+            velocidadBase,
             out bateriaRestanteEstimada);
     }
 
@@ -2007,7 +2011,7 @@ public class RobotAMR : MonoBehaviour
         destinoActual = destinoFisico;
         enEsperaMutex = false;
         estadoActual = EstadoRobot.En_Transito;
-        timestampInicioCicloActual = Time.time;
+        timestampInicioCicloActual = RelojSimuladorTurno.SegundosTranscurridos;
         horaDespachoMisionActual = RelojSimuladorTurno.HoraActualFormateada;
         tiempoEsperaCicloActualSeg = 0f;
         tiempoRestanteManiobraSeg = 0f;
@@ -2067,7 +2071,7 @@ public class RobotAMR : MonoBehaviour
 
         enEsperaMutex = false;
         estadoActual = EstadoRobot.En_Transito;
-        timestampInicioCicloActual = Time.time;
+        timestampInicioCicloActual = RelojSimuladorTurno.SegundosTranscurridos;
         horaDespachoMisionActual = RelojSimuladorTurno.HoraActualFormateada;
         tiempoEsperaCicloActualSeg = 0f;
         tiempoRestanteManiobraSeg = 0f;
@@ -2436,10 +2440,9 @@ public class RobotAMR : MonoBehaviour
         colaWaypoints.Clear();
         palletObjetivoRecoleccionPasillo = null;
         pedidoActual = null;
-        MetricasTurno.Reiniciar(80.0f);
         idLoteMisionActual = string.Empty;
         horaDespachoMisionActual = string.Empty;
-        timestampInicioCicloActual = -1f;
+        timestampInicioCicloActual = -1.0;
         tiempoEsperaCicloActualSeg = 0f;
         tiempoRestanteManiobraSeg = 0f;
         enCorrutinaManiobraActiva = false;
@@ -2504,10 +2507,9 @@ public class RobotAMR : MonoBehaviour
         colaWaypoints.Clear();
         palletObjetivoRecoleccionPasillo = null;
         pedidoActual = null;
-        MetricasTurno.Reiniciar(80.0f);
         idLoteMisionActual = string.Empty;
         horaDespachoMisionActual = string.Empty;
-        timestampInicioCicloActual = -1f;
+        timestampInicioCicloActual = -1.0;
         tiempoEsperaCicloActualSeg = 0f;
         tiempoRestanteManiobraSeg = 0f;
         enCorrutinaManiobraActiva = false;
@@ -3176,7 +3178,7 @@ public class RobotAMR : MonoBehaviour
                 if (muelleDestino != null) zonaTransferencia = muelleDestino;
             }
         }
-        
+
         if (zonaTransferencia != null)
         {
             enEsperaMutex = false;
@@ -3402,9 +3404,9 @@ public class RobotAMR : MonoBehaviour
             }
 
             float pesoEntregado = pedidoActual != null ? pedidoActual.peso_kg : Pedido.PesoReferenciaBaseKg;
-            float duracionCicloSeg = timestampInicioCicloActual >= 0f
-                ? Mathf.Max(0f, Time.time - timestampInicioCicloActual)
-                : RobotManagerEVE.CalcularTiempoCicloReferenciaSeg(pesoEntregado);
+            float duracionCicloSeg = timestampInicioCicloActual >= 0.0
+                ? (float)System.Math.Max(0.0, RelojSimuladorTurno.SegundosTranscurridos - timestampInicioCicloActual)
+                : ModeloCicloETA.CalcularTiempoCicloReferenciaSeg(pesoEntregado);
             float efEntrega = managerEVE != null ? managerEVE.ObtenerEficienciaOperativaPorUnidad(this) : 100f;
             MetricasTurno.RegistrarEntrega(pesoEntregado, duracionCicloSeg);
 
@@ -3429,7 +3431,7 @@ public class RobotAMR : MonoBehaviour
             }
             slotLIFOAsignado = 0;
             entregaRegistradaEnMisionActual = true;
-            timestampInicioCicloActual = -1f;
+            timestampInicioCicloActual = -1.0;
             tiempoEsperaCicloActualSeg = 0f;
         }
         else
@@ -3774,32 +3776,12 @@ public class RobotAMR : MonoBehaviour
 
     public static float CalcularFactorVelocidadRampa(bool enRampa, bool subiendo, bool conCarga, float pesoKg)
     {
-        if (!enRampa) return 1.0f;
-
-        if (subiendo)
-        {
-            if (!conCarga) return 0.85f;
-            float pesoClamped = Mathf.Clamp(pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg);
-            float t = Mathf.InverseLerp(Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg, pesoClamped);
-            return Mathf.Lerp(0.78f, 0.62f, t);
-        }
-
-        return conCarga ? 0.60f : FactorVelocidadDescensoRampa;
+        return ModeloCicloETA.CalcularFactorVelocidadRampa(enRampa, subiendo, conCarga, pesoKg);
     }
 
     public static float CalcularFactorEsfuerzoConsumoRampa(bool enRampa, bool subiendo, bool conCarga, float pesoKg)
     {
-        if (!enRampa) return 1.0f;
-
-        if (subiendo)
-        {
-            if (!conCarga) return 1.35f;
-            float pesoClamped = Mathf.Clamp(pesoKg > 0f ? pesoKg : Pedido.PesoReferenciaBaseKg, Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg);
-            float t = Mathf.InverseLerp(Pedido.PesoMinimoIndustrialKg, Pedido.PesoMaximoIndustrialKg, pesoClamped);
-            return Mathf.Lerp(1.45f, 1.85f, t);
-        }
-
-        return 0.80f;
+        return ModeloEnergiaKMP1500.CalcularFactorRodaduraRampa(enRampa, subiendo);
     }
 
     public float ObtenerVelocidadTransporteParaPeso(float pesoKg)
@@ -4374,7 +4356,8 @@ public class RobotAMR : MonoBehaviour
 
         bool enMovimientoOperativo = estadoActual == EstadoRobot.En_Transito ||
                                      estadoActual == EstadoRobot.Transportando ||
-                                     (estadoActual == EstadoRobot.Recargando && !acopladoEnPadInductivo);
+                                     (estadoActual == EstadoRobot.Recargando && !acopladoEnPadInductivo) ||
+                                     (estadoActual == EstadoRobot.Inactivo && retornandoABanca);
         if (!enMovimientoOperativo)
         {
             return;
@@ -4391,16 +4374,14 @@ public class RobotAMR : MonoBehaviour
             }
         }
 
-        if (estadoActual != EstadoRobot.En_Transito && estadoActual != EstadoRobot.Transportando)
-        {
-            return;
-        }
-
         if (bateriaActual <= UmbralApagadoInminente3)
         {
             managerEVE.EjecutarColapsoYRescateInmediato(this);
+            return;
         }
-        else if (bateriaActual <= UmbralAlertaCritica6 && !escalon6Evaluado)
+
+        if ((estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando) &&
+            bateriaActual <= UmbralAlertaCritica6 && !escalon6Evaluado)
         {
             managerEVE.ProcesarEscalonCritico6(this);
         }
@@ -4408,6 +4389,8 @@ public class RobotAMR : MonoBehaviour
 
     void Update()
     {
+        if (Time.timeScale <= 0f || (managerEVE != null && managerEVE.SimulacionPausada)) return;
+
         bool turnoActivoParaMetricas = Application.isPlaying && managerEVE != null && managerEVE.turnoIniciado && !managerEVE.SimulacionPausada;
         if (estadoActual == EstadoRobot.Apagado || estadoActual == EstadoRobot.FueraDeServicio_Danado)
         {
@@ -4443,14 +4426,18 @@ public class RobotAMR : MonoBehaviour
             GestionarCompuertaMutex();
         }
 
-        // Consumo pasivo diferenciado: espera en cola/pasillo drena al 50% de sistemas lógicos; reposo en sala de carga no drena batería
+        // Consumo pasivo diferenciado: espera en cola/pasillo drena al 50% de sistemas lógicos; reposo en sala de carga no drena batería.
+        // Los retornos no acoplados a Pad/Banca también consumen energía de soporte y tracción en vacío.
         float socAntesMetricas = bateriaActual;
         bool turnoActivoEVE = Application.isPlaying && managerEVE != null && managerEVE.turnoIniciado;
-        if (estadoActual != EstadoRobot.Interrumpido && estadoActual != EstadoRobot.Recargando && !enParadaSeguridadLiDAR)
+        bool enRetornoNoAcoplado = (estadoActual == EstadoRobot.Recargando && !acopladoEnPadInductivo) ||
+                                   (estadoActual == EstadoRobot.Inactivo && retornandoABanca);
+        if (estadoActual != EstadoRobot.Interrumpido && !enParadaSeguridadLiDAR &&
+            (estadoActual != EstadoRobot.Recargando || enRetornoNoAcoplado))
         {
-            if (estadoActual == EstadoRobot.Inactivo)
+            if (estadoActual == EstadoRobot.Inactivo && !enRetornoNoAcoplado)
             {
-                if (turnoActivoEVE && !acopladoEnPadInductivo && !enReservaBanca && !retornandoABanca && transform.position.z >= ZUmbralPortico)
+                if (turnoActivoEVE && !acopladoEnPadInductivo && !enReservaBanca && transform.position.z >= ZUmbralPortico)
                 {
                     bateriaActual -= (consumoIdle * 0.5f) * Time.deltaTime;
                 }
@@ -4470,22 +4457,22 @@ public class RobotAMR : MonoBehaviour
             (estadoActual == EstadoRobot.Extrayendo || estadoActual == EstadoRobot.Entregando))
         {
             float pesoElevacion = pedidoActual != null ? pedidoActual.peso_kg : Pedido.PesoReferenciaBaseKg;
-            bateriaActual -= CalcularConsumoElevacionPct(Time.deltaTime, pesoElevacion);
+            bateriaActual -= ModeloEnergiaKMP1500.CalcularConsumoElevacionPct(Time.deltaTime, pesoElevacion);
         }
 
-        // Trabajo gravitacional real durante el ascenso por la rampa progresiva hacia el tráiler
+        // Trabajo gravitacional real durante el ascenso por la rampa progresiva hacia el tráiler (sin doble conteo en rodadura)
         float dyReal = tieneCotaYRegistrada ? (transform.position.y - ultimaCotaYRegistrada) : 0f;
         ultimaCotaYRegistrada = transform.position.y;
         tieneCotaYRegistrada = true;
         if (!enParadaSeguridadLiDAR && !enEsperaMutex && !cediendoPasoAMR &&
             EstaEnRampaActiva && SubiendoRampa && dyReal > 0.0005f && dyReal < 0.50f &&
-            (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando || estadoActual == EstadoRobot.Entregando))
+            (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando || estadoActual == EstadoRobot.Entregando || enRetornoNoAcoplado))
         {
             float pesoAscenso = (TieneCargaFisica && pedidoActual != null) ? pedidoActual.peso_kg : 0f;
-            bateriaActual -= CalcularConsumoAscensoGravitacionalPct(dyReal, pesoAscenso);
+            bateriaActual -= ModeloEnergiaKMP1500.CalcularConsumoAscensoGravitacionalPct(dyReal, pesoAscenso);
         }
 
-        // Matemáticas de Batería (Termodinámica Inyectada)
+        // Matemáticas de Batería (Termodinámica única ModeloEnergiaKMP1500)
         if (!enParadaSeguridadLiDAR && !enEsperaMutex && !cediendoPasoAMR && estadoActual != EstadoRobot.Interrumpido &&
             (estadoActual == EstadoRobot.En_Transito || estadoActual == EstadoRobot.Transportando) &&
             agente != null && agente.enabled)
@@ -4497,7 +4484,7 @@ public class RobotAMR : MonoBehaviour
                 {
                     MetricasTurno.DistanciaCargadoM += distanciaRecorrida;
                 }
-                else
+
                 {
                     MetricasTurno.DistanciaVacioM += distanciaRecorrida;
                 }
@@ -4505,26 +4492,32 @@ public class RobotAMR : MonoBehaviour
                 float gasto = 0f;
                 if (estadoActual == EstadoRobot.En_Transito)
                 {
-                    gasto = CalcularConsumoTramo(distanciaRecorrida, 0f, coeficienteVacio, coeficienteCarga, false, 1.0f);
-                    gasto *= CalcularFactorEsfuerzoConsumoRampa(EstaEnRampaActiva, SubiendoRampa, false, 0f);
+                    gasto = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                        distanciaRecorrida, 0f, 0f, coeficienteVacio, coeficienteCarga, false, EstaEnRampaActiva, SubiendoRampa, 1.0f);
                 }
                 else if (estadoActual == EstadoRobot.Transportando && pedidoActual != null)
                 {
-                    // Inyección de Ruido Termodinámico: Oscilación orgánica (Perlin Noise) para fricción e ineficiencia de motor (0.98 a 1.15)
-                    float factorDeRuido = Mathf.Lerp(0.98f, 1.15f, Mathf.PerlinNoise(Time.time * 0.5f, 0f));
-                    gasto = CalcularConsumoTramo(distanciaRecorrida, pedidoActual.peso_kg, coeficienteVacio, coeficienteCarga, true, factorDeRuido);
-                    gasto *= CalcularFactorEsfuerzoConsumoRampa(EstaEnRampaActiva, SubiendoRampa, true, pedidoActual.peso_kg);
+                    float factorDeRuido = ModeloEnergiaKMP1500.CalcularFactorRuidoTermico(
+                        ObtenerIndiceUnidad(), RelojSimuladorTurno.SegundosTranscurridos);
+                    gasto = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                        distanciaRecorrida, 0f, pedidoActual.peso_kg, coeficienteVacio, coeficienteCarga, true, EstaEnRampaActiva, SubiendoRampa, factorDeRuido);
                 }
-                
+
                 bateriaActual -= gasto;
             }
         }
-        else if (((estadoActual == EstadoRobot.Recargando && !acopladoEnPadInductivo) ||
-                  (estadoActual == EstadoRobot.Inactivo && retornandoABanca)) &&
+        else if (enRetornoNoAcoplado &&
                  !enParadaSeguridadLiDAR && !cediendoPasoAMR &&
                  agente != null && agente.enabled)
         {
-            MetricasTurno.DistanciaVacioM += agente.velocity.magnitude * Time.deltaTime;
+            float distRetorno = agente.velocity.magnitude * Time.deltaTime;
+            if (distRetorno > 0f)
+            {
+                MetricasTurno.DistanciaVacioM += distRetorno;
+                float gastoRetorno = ModeloEnergiaKMP1500.CalcularConsumoDesplazamientoPct(
+                    distRetorno, 0f, 0f, coeficienteVacio, coeficienteCarga, false, EstaEnRampaActiva, SubiendoRampa, 1.0f);
+                bateriaActual -= gastoRetorno;
+            }
         }
 
         // CRI-04: Acotamiento de batería y corte crítico al 0%
@@ -4532,7 +4525,7 @@ public class RobotAMR : MonoBehaviour
 
         if (socAntesMetricas > bateriaActual)
         {
-            MetricasTurno.EnergiaConsumidaWh += (socAntesMetricas - bateriaActual) * 60.0f;
+            MetricasTurno.EnergiaConsumidaWh += ModeloEnergiaKMP1500.ConvertirPorcentajeSoCAWh(socAntesMetricas - bateriaActual);
         }
         if (turnoActivoParaMetricas)
         {

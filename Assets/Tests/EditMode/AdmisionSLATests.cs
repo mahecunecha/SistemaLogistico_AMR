@@ -1,4 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -16,7 +20,7 @@ namespace ProyectoBodega.Tests.EditMode
             {
                 if (objetosTemporales[i] != null)
                 {
-                    Object.DestroyImmediate(objetosTemporales[i]);
+                    UnityEngine.Object.DestroyImmediate(objetosTemporales[i]);
                 }
             }
             objetosTemporales.Clear();
@@ -720,10 +724,252 @@ namespace ProyectoBodega.Tests.EditMode
             eve.robotAMR_03 = r3;
             eve.flotaEscaladaDual = true;
             eve.palletsEnColaWMS = 20;
+            Assert.IsTrue(eve.AutorizarDespliegueEmergenciaAMR03("Falla HW AMR-01 (test)"));
+            Assert.IsTrue(eve.PuedeOperarAMR03EnPista());
 
             eve.EvaluarEficienciaOperativaYEscalamiento(new Pedido { id_pallet = "PAL-900", peso_kg = 900f }, permitirDespachoInmediato: false);
             Assert.Less(eve.EficienciaUnitariaAMR03, eve.EficienciaUnitariaAMR02);
             Assert.AreEqual((eve.EficienciaUnitariaAMR02 + eve.EficienciaUnitariaAMR03) * 0.5f, eve.EficienciaPromedioDual, 0.1f);
+        }
+
+        private static string LeerManifiestoStreamingAssets(string rutaRelativa)
+        {
+            string ruta = Path.Combine(Application.streamingAssetsPath, rutaRelativa);
+            Assert.IsTrue(File.Exists(ruta), $"No se encontró manifiesto en: {ruta}");
+            return File.ReadAllText(ruta);
+        }
+
+        private void ConfigurarFlotaTresAMRs(RobotManagerEVE eve, out RobotAMR r1, out RobotAMR r2, out RobotAMR r3, string sufijo)
+        {
+            r1 = CrearObjetoTemporal($"AMR01_{sufijo}").AddComponent<RobotAMR>();
+            r1.idRobot = "AMR-01";
+            r1.bateriaActual = 80f;
+            r1.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+
+            r2 = CrearObjetoTemporal($"AMR02_{sufijo}").AddComponent<RobotAMR>();
+            r2.idRobot = "AMR-02";
+            r2.bateriaActual = 80f;
+            r2.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+
+            r3 = CrearObjetoTemporal($"AMR03_{sufijo}").AddComponent<RobotAMR>();
+            r3.idRobot = "AMR-03";
+            r3.bateriaActual = 80f;
+            r3.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+
+            eve.robotAMR_01 = r1;
+            eve.robotAMR_02 = r2;
+            eve.robotAMR_03 = r3;
+            eve.robotEjecutor = r1;
+        }
+
+        [Test]
+        public void AMR03_BloqueadoEnInicioYReinicioTurno_NoSaleEnOperacionNormalNiDual()
+        {
+            RobotManagerEVE eve = CrearEVE();
+            ConfigurarFlotaTresAMRs(eve, out RobotAMR r1, out RobotAMR r2, out RobotAMR r3, "LockM22");
+
+            eve.IniciarTurno();
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+
+            // 1) Operación normal (1 AMR): lote_30_pallets.json
+            string json30 = LeerManifiestoStreamingAssets(Path.Combine("Bandeja_ERP", "01_Operativos", "lote_30_pallets.json"));
+            Assert.IsTrue(RobotManagerEVE.TryParsearYValidarManifiesto(json30, null, out Manifiesto lote30, out string err30), err30);
+            eve.EvaluarIngestaAutonoma(lote30);
+            Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.Aprobado1AMR, eve.UltimaEvaluacionSLA.Decision);
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+            Assert.AreEqual(RobotAMR.EstadoRobot.Inactivo, r3.estadoActual);
+
+            // 2) Reinicio + Operación dual (2 AMRs): lote_120_pallets_dual.json (con 5.0h restantes)
+            eve.ReiniciarTurnoCompleto();
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(3.0f);
+            string json120 = LeerManifiestoStreamingAssets(Path.Combine("Bandeja_ERP", "01_Operativos", "lote_120_pallets_dual.json"));
+            Assert.IsTrue(RobotManagerEVE.TryParsearYValidarManifiesto(json120, null, out Manifiesto lote120, out string err120), err120);
+            eve.EvaluarIngestaAutonoma(lote120);
+            Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve.UltimaEvaluacionSLA.Decision);
+            Assert.IsTrue(eve.flotaEscaladaDual);
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+
+            // 3) Reinicio + Alerta <78%: lote_pesado_2amr_alerta78.json
+            eve.ReiniciarTurnoCompleto();
+            RelojSimuladorTurno.EstablecerHoraSimuladorInterno(0.0f);
+            string jsonPesado = LeerManifiestoStreamingAssets(Path.Combine("Bandeja_ERP", "02_Pruebas_Filtros", "lote_pesado_2amr_alerta78.json"));
+            Assert.IsTrue(RobotManagerEVE.TryParsearYValidarManifiesto(jsonPesado, null, out Manifiesto lotePesado, out string errPesado), errPesado);
+            eve.EvaluarIngestaAutonoma(lotePesado);
+            Assert.AreEqual(RobotManagerEVE.DecisionAdmisionSLA.EscaladoDual2AMRs, eve.UltimaEvaluacionSLA.Decision);
+            Assert.IsTrue(eve.flotaEscaladaDual);
+            Assert.Less(eve.EficienciaPromedioDual, RobotManagerEVE.UmbralEficienciaDualBuzon);
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+            StringAssert.Contains("AMR-03", eve.UltimoDiagnosticoEficienciaDual);
+
+            // 4) Reincorporación de AMR-03 sin contingencia titular permanece en reserva
+            eve.ConfirmarReincorporacionAPista(r3);
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+
+            // 5) Relevo <20% con otro titular libre y sano (AMR-02) NO despierta a AMR-03
+            r1.InducirInterrupcionPreventivaBateria(19.5f);
+            eve.amrEnAlertaBateria20 = r1;
+            r2.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            r2.bateriaActual = 80f;
+            eve.EjecutarRelevoFlota24_7();
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.EnReservaBanca);
+        }
+
+        [Test]
+        public void AMR03_AutorizadoSoloAnteContingenciaTitular_YReplegadoAlRecuperarse()
+        {
+            RobotManagerEVE eve = CrearEVE();
+            ConfigurarFlotaTresAMRs(eve, out RobotAMR r1, out RobotAMR r2, out RobotAMR r3, "EmergM22");
+
+            // A) Falla hardware irrecuperable en titular AMR-01 -> autoriza AMR-03
+            eve.IniciarTurno();
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            r1.transform.position = new Vector3(5f, 0.25886f, -20f);
+            eve.ReportarFallaHardwareAMR(r1);
+            Assert.IsTrue(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsTrue(eve.PuedeOperarAMR03EnPista());
+            Assert.IsFalse(r3.EnReservaBanca);
+            Assert.IsNotEmpty(eve.MotivoEmergenciaAMR03);
+
+            // B) Colapso <=3% BMS en AMR-01 + repliegue post-entrega sin soltar carga al recuperarse titular
+            eve.ReiniciarTurnoCompleto();
+            r1.transform.position = new Vector3(5f, 0.25886f, -20f);
+            r1.estadoActual = RobotAMR.EstadoRobot.En_Transito;
+            eve.EjecutarColapsoYRescateInmediato(r1);
+            Assert.IsTrue(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsTrue(eve.PuedeOperarAMR03EnPista());
+            Assert.IsFalse(r3.EnReservaBanca);
+
+            r3.estadoActual = RobotAMR.EstadoRobot.Transportando;
+            r1.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            r1.bateriaActual = 80f;
+            eve.ConfirmarReincorporacionAPista(r1);
+            Assert.IsFalse(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsFalse(eve.PuedeOperarAMR03EnPista());
+            Assert.IsTrue(r3.RetiroABancaPendientePostEntrega);
+            Assert.IsTrue(r3.EnReservaBanca);
+            Assert.AreEqual(RobotAMR.EstadoRobot.Transportando, r3.estadoActual);
+
+            // Simular finalización de entrega y llegada a Pad_Inductivo_03
+            r3.estadoActual = RobotAMR.EstadoRobot.Inactivo;
+            r3.EnviarABancaReserva(eve.ObtenerPosicionPadPorUnidad(r3));
+            Assert.IsTrue(r3.EnReservaBanca);
+            Assert.IsFalse(r3.RetiroABancaPendientePostEntrega);
+
+            // C) Relevo 24/7 (<20%) sin otro titular libre y sano -> autoriza AMR-03
+            eve.ReiniciarTurnoCompleto();
+            r2.estadoActual = RobotAMR.EstadoRobot.Transportando;
+            r1.InducirInterrupcionPreventivaBateria(19.5f);
+            eve.amrEnAlertaBateria20 = r1;
+            eve.EjecutarRelevoFlota24_7();
+            Assert.IsTrue(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsTrue(eve.PuedeOperarAMR03EnPista());
+            Assert.IsFalse(r3.EnReservaBanca);
+
+            // D) Retiro forzado en Escalón 6% -> autoriza AMR-03
+            eve.ReiniciarTurnoCompleto();
+            r1.bateriaActual = 5.5f;
+            r1.estadoActual = RobotAMR.EstadoRobot.En_Transito;
+            eve.ProcesarEscalonCritico6(r1);
+            Assert.IsTrue(eve.ModoEmergenciaAMR03Activo);
+            Assert.IsTrue(eve.PuedeOperarAMR03EnPista());
+        }
+
+        [Test]
+        public void AMR03_NoCuentaEnActivosPisoCSV_CuandoEstaEnReservaExclusiva()
+        {
+            RobotManagerEVE prevEve = RobotManagerEVE.Instance;
+            ModuloDespachoTMS prevTms = ModuloDespachoTMS.Instance;
+            DashboardUI prevDash = DashboardUI.Instance;
+            PropertyInfo propEve = typeof(RobotManagerEVE).GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+            PropertyInfo propTms = typeof(ModuloDespachoTMS).GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+            PropertyInfo propDash = typeof(DashboardUI).GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "SistemaLogistico_M22_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                DashboardUI dash = CrearObjetoTemporal("Test_UI_M22CSV").AddComponent<DashboardUI>();
+                ModuloDespachoTMS tms = CrearObjetoTemporal("Test_TMS_M22CSV").AddComponent<ModuloDespachoTMS>();
+                tms.ReiniciarEstadoMuelles();
+                RobotManagerEVE eve = CrearEVE();
+                ConfigurarFlotaTresAMRs(eve, out RobotAMR r1, out RobotAMR r2, out RobotAMR r3, "M22CSV");
+                eve.gestorTMS = tms;
+
+                propDash?.SetValue(null, dash);
+                propTms?.SetValue(null, tms);
+                propEve?.SetValue(null, eve);
+
+                eve.IniciarTurno();
+                r2.estadoActual = RobotAMR.EstadoRobot.FueraDeServicio_Danado;
+                r2.tipoFallaActual = RobotAMR.TipoFallaAMR.FallaHardwareIrrecuperable;
+                eve.flotaEscaladaDual = true; // Aun en modo dual, sin autorización de emergencia AMR-03 NO cuenta
+
+                Assert.AreEqual(1, ExportadorTelemetriaCSV.ContarAMRsActivosEnPiso(eve));
+                eve.GenerarNuevoRunId();
+                ResultadoExportacionProductividad resBloq = ExportadorTelemetriaCSV.ExportarPaqueteProductividad(
+                    out _,
+                    motivoDisparo: "M22_RESERVA",
+                    directorioBasePersonalizado: tempDir,
+                    registrarEnHistorico: false,
+                    notificarUI: false);
+
+                ResumenCorridaJsonDTO dtoBloq = JsonUtility.FromJson<ResumenCorridaJsonDTO>(
+                    File.ReadAllText(resBloq.RutaResumenJSON, new UTF8Encoding(true)));
+                Assert.AreEqual(RobotManagerEVE.TasaNominalFisica1AMR, dtoBloq.tasa_teorica_flota_pal_h, 1e-2f);
+
+                string[] lineasFlotaBloq = File.ReadAllLines(resBloq.RutaFlotaUnidadesCSV, new UTF8Encoding(true));
+                string filaAmr03Bloq = Array.Find(lineasFlotaBloq, l => l.Contains(",AMR-03,"));
+                Assert.IsNotNull(filaAmr03Bloq);
+                Assert.AreEqual("TRUE", filaAmr03Bloq.Split(',')[4]);
+
+                // Al autorizar emergencia real -> AMR-03 sí cuenta como activo en piso
+                Assert.IsTrue(eve.AutorizarDespliegueEmergenciaAMR03("Falla HW AMR-02 (test CSV)"));
+                Assert.AreEqual(2, ExportadorTelemetriaCSV.ContarAMRsActivosEnPiso(eve));
+
+                eve.GenerarNuevoRunId();
+                ResultadoExportacionProductividad resEmerg = ExportadorTelemetriaCSV.ExportarPaqueteProductividad(
+                    out _,
+                    motivoDisparo: "M22_EMERGENCIA",
+                    directorioBasePersonalizado: tempDir,
+                    registrarEnHistorico: false,
+                    notificarUI: false);
+
+                ResumenCorridaJsonDTO dtoEmerg = JsonUtility.FromJson<ResumenCorridaJsonDTO>(
+                    File.ReadAllText(resEmerg.RutaResumenJSON, new UTF8Encoding(true)));
+                Assert.AreEqual(RobotManagerEVE.TasaNominalFisica2AMRs, dtoEmerg.tasa_teorica_flota_pal_h, 1e-2f);
+
+                string[] lineasFlotaEmerg = File.ReadAllLines(resEmerg.RutaFlotaUnidadesCSV, new UTF8Encoding(true));
+                string filaAmr03Emerg = Array.Find(lineasFlotaEmerg, l => l.Contains(",AMR-03,"));
+                Assert.IsNotNull(filaAmr03Emerg);
+                Assert.AreEqual("FALSE", filaAmr03Emerg.Split(',')[4]);
+            }
+            finally
+            {
+                propEve?.SetValue(null, prevEve);
+                propTms?.SetValue(null, prevTms);
+                propDash?.SetValue(null, prevDash);
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
         }
 
         [Test]
@@ -906,6 +1152,19 @@ namespace ProyectoBodega.Tests.EditMode
             float etaCerca = eve.ETAColaTurnoHoras;
 
             Assert.Less(etaCerca, etaLejos);
+        }
+
+        [Test]
+        public void TasasUnificadasYCicloReferencia_ConvergenEnNucleoUnico()
+        {
+            Assert.AreEqual(16.2f, ModeloCicloETA.TasaNominalFisica1AMR, 1e-4f);
+            Assert.AreEqual(ModeloCicloETA.TasaNominalFisica1AMR, RobotManagerEVE.TasaNominalPalletHora1AMR, 1e-4f);
+            Assert.AreEqual(ModeloCicloETA.TasaNominalFisica1AMR, RobotManagerEVE.TasaNominalFisica1AMR, 1e-4f);
+            Assert.AreEqual(32.4f, RobotManagerEVE.TasaNominalFisica2AMRs, 1e-4f);
+
+            float tCicloBase = RobotManagerEVE.CalcularTiempoCicloReferenciaSeg(Pedido.PesoReferenciaBaseKg);
+            Assert.GreaterOrEqual(tCicloBase, 218.0f);
+            Assert.LessOrEqual(tCicloBase, 224.0f);
         }
 
         private GameObject CrearObjetoTemporal(string nombre)
